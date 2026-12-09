@@ -36,7 +36,7 @@ layer(TOKEN_MODE_OWNED)('GitHubStatusService', test => {
 				yield* GitHubStatusService.use(service =>
 					service.createCheckRun({
 						headSha: 'head',
-						name: 'MNG Review · storage',
+						name: 'MNG Review - Storage',
 						conclusion: 'neutral',
 						title: 'Needs attention',
 						summary: 'Finding detail',
@@ -48,7 +48,7 @@ layer(TOKEN_MODE_OWNED)('GitHubStatusService', test => {
 					url: `${REPO_URL}/check-runs`,
 				})
 				expect(getGitHubRequestBody(fake.requests[0])).toEqual({
-					name: 'MNG Review · storage',
+					name: 'MNG Review - Storage',
 					head_sha: 'head',
 					status: 'completed',
 					conclusion: 'neutral',

@@ -170,7 +170,7 @@ export const StatusReportServiceLive = Layer.effect(
 					return github
 						.createCheckRun({
 							headSha: input.head,
-							name: toCheckName(run.name),
+							name: toCheckName(run),
 							conclusion: clean && !incomplete ? 'success' : 'neutral',
 							title: formatCheckTitle(agent, findings),
 							summary: formatCheckSummary(findings),

@@ -6,7 +6,19 @@ import {
 	SEVERITY_MARKERS,
 	UNVERIFIED_MARKER,
 } from '../../publish/domain/publish.constants'
-import { formatCheckSummary } from './check-run.formatter'
+import { formatCheckSummary, toCheckName } from './check-run.formatter'
+
+describe('toCheckName', () => {
+	test.each([
+		['pr-hygiene', 'PR hygiene', 'MNG Review - PR Hygiene'],
+		['ci-secrets', 'CI, env and secrets', 'MNG Review - CI, Env and Secrets'],
+		['reviewer', 'Main reviewer', 'MNG Review - Main Reviewer'],
+		['data-store', 'data-store', 'MNG Review - Data Store'],
+		['storage', 'storage', 'MNG Review - Storage'],
+	])('%s titled %j is %j', (name, title, expected) => {
+		expect(toCheckName({ name, title })).toBe(expected)
+	})
+})
 
 describe('formatCheckSummary finding markers', () => {
 	test.each(SEVERITIES)(

@@ -69,7 +69,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 					expect(fake.checks).toEqual([
 						expect.objectContaining({
 							headSha: 'head',
-							name: 'MNG Review · reviewer',
+							name: 'MNG Review - Main Reviewer',
 							conclusion: scenario === 'clean' ? 'success' : 'neutral',
 						}),
 					])
@@ -100,7 +100,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 				})
 				const fake = githubStatusFake({
 					createCheckRun: input =>
-						input.name.endsWith('reviewer')
+						input.name.endsWith('Reviewer')
 							? Effect.fail(failure)
 							: Effect.void,
 					setStatus: () => Effect.fail(failure),
@@ -115,7 +115,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 							runs: [
 								run,
 								{ ...run, model: 'second' },
-								{ ...run, name: 'storage' },
+								{ ...run, name: 'storage', title: 'storage' },
 							],
 						},
 					},
@@ -136,8 +136,8 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 					)
 				).toEqual({ checks: 1, status: false })
 				expect(fake.checks.map(input => input.name)).toEqual([
-					'MNG Review · reviewer',
-					'MNG Review · storage',
+					'MNG Review - Main Reviewer',
+					'MNG Review - Storage',
 				])
 				expect(fake.statuses).toContainEqual({
 					sha: 'head',
@@ -360,7 +360,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 				)
 				expect(fake.checks).toEqual([
 					expect.objectContaining({
-						name: 'MNG Review · reviewer',
+						name: 'MNG Review - Main Reviewer',
 						conclusion: statuses.every(status => status === 'ok')
 							? 'success'
 							: 'neutral',
