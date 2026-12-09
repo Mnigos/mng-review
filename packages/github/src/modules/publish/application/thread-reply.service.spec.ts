@@ -742,7 +742,7 @@ layer(TOKEN_MODE_OWNED)('ThreadReplyService apply', test => {
 						expect(write.body).toContain(TEXTS[decision.action])
 						if (decision.action === 'needs-owner')
 							expect(write.body).toContain(
-								'The bot no longer answers in this thread. An admin, or a login in `commands.allow`, resolves it to clear the pull request.'
+								'The bot no longer answers in this thread. An admin, a maintainer or a login in `commands.allow` resolves it to clear the pull request.'
 							)
 						if ('reason' in decision)
 							expect(write.body).toContain(decision.reason)

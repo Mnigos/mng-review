@@ -32,7 +32,6 @@ afterEach(() => {
 layer(FileSystemLayer)('reserve step', test => {
 	for (const scenario of [
 		'reserved',
-		'cap',
 		'draft',
 		'closed',
 		'moved',
@@ -67,13 +66,8 @@ layer(FileSystemLayer)('reserve step', test => {
 						config: {
 							...fixture.rules.config,
 							skip: { ...fixture.rules.config.skip, labels: ['no-review'] },
-							commands: { ...fixture.rules.config.commands, max_runs: 1 },
 						},
 					}
-					if (scenario === 'cap')
-						fixture.api.comments.push(
-							appSummary({ ...SUMMARY_MARKER, manualRuns: 1 })
-						)
 					if (
 						scenario === 'GitHub read error' ||
 						scenario === 'GitHub count error'
@@ -317,7 +311,7 @@ layer(FileSystemLayer)('reserve step incomplete reads', test => {
 	)
 	for (const agent of [undefined, 'storage'] as const)
 		test.effect(
-			`${agent === undefined ? 'a review' : 'a run of one agent'} at the cap over an unfinished summary ${agent === undefined ? 'is' : 'is not'} reserved`,
+			`${agent === undefined ? 'a review' : 'a run of one agent'} after many manual runs over an unfinished summary is reserved`,
 			() =>
 				Effect.gen(function* () {
 					const fixture = stepFixture([], true)
@@ -332,7 +326,7 @@ layer(FileSystemLayer)('reserve step incomplete reads', test => {
 					fixture.api.comments.push(
 						appSummary({
 							...SUMMARY_MARKER,
-							manualRuns: rules.config.commands.max_runs,
+							manualRuns: 50,
 							finished: false,
 							failed: true,
 						})
@@ -364,7 +358,7 @@ layer(FileSystemLayer)('reserve step incomplete reads', test => {
 						yield* (yield* FileSystem.FileSystem).readFileString(
 							fixture.paths.output
 						)
-					).toBe(`reserved=${agent === undefined}\n`)
+					).toBe('reserved=true\n')
 				})
 		)
 })

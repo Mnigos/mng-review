@@ -4,6 +4,7 @@ describe('isOwnerAccess', () => {
 	test.each([
 		['admin', 'none', [], true],
 		['maintain', 'read', ['CONTRIBUTOR'], true],
+		['maintain', 'write', [], true],
 		['write', 'read', ['contributor'], true],
 		['write', 'write', [], false],
 		['read', 'admin', ['contributor'], false],

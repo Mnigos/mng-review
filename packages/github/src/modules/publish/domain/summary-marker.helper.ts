@@ -160,22 +160,6 @@ export function toHoldFlags(
 }
 
 /**
- * True when `commands.max_runs` stops a manual run: the marker counts that many manual runs. A full
- * review (no `agent`) passes while the marker is one an incomplete write left
- * (`isIncompleteMarker`), since only such a run can replace it. The reservation refuses only when
- * its own summary read drops a node, so while the null node is in the review threads an owner can
- * repeat `review` past `commands.max_runs`, each run staying incomplete.
- */
-export function isManualRunCapped(
-	marker: Pick<SummaryMarker, 'manualRuns' | 'finished' | 'failed'> | undefined,
-	maxRuns: number,
-	agent: string | undefined
-): boolean {
-	if (agent === undefined && isIncompleteMarker(marker)) return false
-	return (marker?.manualRuns ?? 0) >= maxRuns
-}
-
-/**
  * `marker` with its run and manual run counts raised to the most any listed summary marker holds,
  * so a marker built on an older summary, which an incomplete read can leave newest, never counts
  * fewer runs than one already written.

@@ -131,14 +131,15 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 			})
 	)
 
-	for (const role of ['maintain', 'write', 'triage', 'read', 'custom'])
+	for (const role of ['write', 'triage', 'read', 'custom'])
 		test.effect(`an unlisted ${role} commenter is denied`, () =>
 			Effect.gen(function* () {
 				const fixture = harness()
 				fixture.fake.command.role = role
 				expect(yield* fixture.authorize()).toEqual({
 					status: 'denied',
-					reason: 'the commenter is not an admin and not in commands.allow',
+					reason:
+						'the commenter is not an admin or maintainer and not in commands.allow',
 				})
 				expect(fixture.fake.reads).toEqual([
 					'getIssueComment:23',
@@ -165,7 +166,7 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 							expect(decision).toEqual({
 								status: 'denied',
 								reason:
-									'the commenter is not an admin and not in commands.allow',
+									'the commenter is not an admin or maintainer and not in commands.allow',
 							})
 						expect(fixture.fake.reads).toContain(`getCollaboratorRole:${login}`)
 						expect(fixture.fake.writes).toEqual([])
@@ -210,7 +211,8 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 					fixture.fake.command.permission = permission
 					expect(yield* fixture.authorize()).toEqual({
 						status: 'denied',
-						reason: 'the commenter is not an admin and not in commands.allow',
+						reason:
+							'the commenter is not an admin or maintainer and not in commands.allow',
 					})
 					expect(fixture.fake.reads).toEqual([
 						'getIssueComment:23',
@@ -224,12 +226,14 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 	for (const [role, permission, listed, status] of [
 		['admin', 'none', false, 'authorized'],
 		['maintain', 'read', true, 'authorized'],
+		['maintain', 'read', false, 'authorized'],
 		['write', 'read', true, 'authorized'],
+		['write', 'admin', false, 'denied'],
 		['triage', 'write', true, 'denied'],
 		['read', 'admin', true, 'denied'],
 	] as const)
 		test.effect(
-			`built-in ${role} decides by role name despite permission=${permission}`,
+			`built-in ${role} with listed=${listed} decides by role name despite permission=${permission}`,
 			() =>
 				Effect.gen(function* () {
 					const fixture = harness()
@@ -320,22 +324,28 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 				})
 			)
 
-	for (const maxRuns of [1, 3])
-		for (const extra of [0, 1])
+	for (const command of ['review', 'run storage'])
+		for (const [summary, marker] of [
+			['a finished', { ...SUMMARY_MARKER, manualRuns: 50 }],
+			[
+				'an unfinished',
+				{ ...SUMMARY_MARKER, manualRuns: 50, finished: false, failed: true },
+			],
+		] as const)
 			test.effect(
-				`${maxRuns + extra} manual runs denies at configured limit ${maxRuns}`,
+				`${command} authorizes after 50 manual runs over ${summary} summary`,
 				() =>
 					Effect.gen(function* () {
 						const fixture = harness()
-						fixture.rules.config = config({ commands: { max_runs: maxRuns } })
-						fixture.fake.comments.push(
-							appSummary({ ...SUMMARY_MARKER, manualRuns: maxRuns + extra })
-						)
-						expect(yield* fixture.authorize()).toEqual({
-							status: 'denied',
-							reason: `commands.max_runs reached (${maxRuns})`,
+						const body = `@mng-review ${command}`
+						fixture.fake.command.comment = { ...COMMAND_COMMENT, body }
+						fixture.fake.comments.push(appSummary(marker))
+						expect(
+							yield* fixture.authorize({ ...COMMENT, body })
+						).toMatchObject({
+							status: 'authorized',
 						})
-						expect(fixture.fake.commentReads).toEqual([COMMENT.issueNumber])
+						expect(fixture.fake.commentReads).toEqual([])
 						expect(fixture.fake.writes).toEqual([])
 					})
 			)
@@ -344,7 +354,6 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 		'getIssueComment',
 		'getCollaboratorRole',
 		'getPullRequest',
-		'listComments',
 	] as const)
 		for (const status of [403, 404, 503])
 			test.effect(
@@ -368,16 +377,12 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 							'getPullRequest:17',
 						]
 						expect(fixture.fake.reads).toEqual(
-							operation === 'listComments'
-								? order
-								: order.slice(
-										0,
-										order.findIndex(read => read.startsWith(operation)) + 1
-									)
+							order.slice(
+								0,
+								order.findIndex(read => read.startsWith(operation)) + 1
+							)
 						)
-						expect(fixture.fake.commentReads).toEqual(
-							operation === 'listComments' ? [COMMENT.issueNumber] : []
-						)
+						expect(fixture.fake.commentReads).toEqual([])
 						expect(fixture.fake.writes).toEqual([])
 					})
 			)
@@ -396,13 +401,6 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 						const fixture = harness()
 						const body = `@mng-review ${command}`
 						fixture.fake.command.comment = { ...COMMAND_COMMENT, body }
-						fixture.fake.comments.push(
-							appSummary({
-								...SUMMARY_MARKER,
-								runs: 100,
-								manualRuns: fixture.rules.config.commands.max_runs - 1,
-							})
-						)
 						const pr = fixture.fake.command.pullRequest
 						expect(
 							yield* fixture.authorize({ ...COMMENT, body }, handles)
@@ -441,81 +439,4 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 						expect(fixture.fake.writes).toEqual([])
 					})
 			)
-
-	test.effect(
-		'a legacy summary without manualRuns does not count automatic runs against the command limit',
-		() =>
-			Effect.gen(function* () {
-				const fixture = harness()
-				fixture.fake.comments.push(appSummary({ ...SUMMARY_MARKER, runs: 100 }))
-				expect(yield* fixture.authorize()).toMatchObject({
-					status: 'authorized',
-				})
-				expect(fixture.fake.writes).toEqual([])
-			})
-	)
-
-	test.effect('the first command authorizes without a prior summary', () =>
-		Effect.gen(function* () {
-			const fixture = harness()
-			expect(yield* fixture.authorize()).toMatchObject({ status: 'authorized' })
-			expect(fixture.fake.commentReads).toEqual([COMMENT.issueNumber])
-			expect(fixture.fake.writes).toEqual([])
-		})
-	)
-
-	test.effect(
-		'a previous owned identity summary counts toward the manual run cap',
-		() =>
-			Effect.gen(function* () {
-				const fixture = harness()
-				const manualRuns = fixture.rules.config.commands.max_runs
-				fixture.fake.comments.push(
-					appSummary(
-						{ ...SUMMARY_MARKER, manualRuns },
-						{
-							author: {
-								__typename: 'Bot',
-								login: GITHUB_ACTIONS_IDENTITY.login,
-							},
-						}
-					)
-				)
-				expect(yield* fixture.authorize()).toEqual({
-					status: 'denied',
-					reason: `commands.max_runs reached (${manualRuns})`,
-				})
-				expect(fixture.fake.commentReads).toEqual([COMMENT.issueNumber])
-				expect(fixture.fake.writes).toEqual([])
-			})
-	)
-})
-
-layer(APP_MODE_OWNED)('CommandAuthorizeService unfinished summaries', test => {
-	for (const [command, status] of [
-		['review', 'authorized'],
-		['run storage', 'denied'],
-	] as const)
-		test.effect(
-			`${command} at the manual run cap over an unfinished summary is ${status}`,
-			() =>
-				Effect.gen(function* () {
-					const fixture = harness()
-					const body = `@mng-review ${command}`
-					fixture.fake.command.comment = { ...COMMAND_COMMENT, body }
-					// An incomplete write left the hold; only a full review can replace it.
-					fixture.fake.comments.push(
-						appSummary({
-							...SUMMARY_MARKER,
-							manualRuns: fixture.rules.config.commands.max_runs,
-							finished: false,
-							failed: true,
-						})
-					)
-					expect(yield* fixture.authorize({ ...COMMENT, body })).toMatchObject({
-						status,
-					})
-					expect(fixture.fake.writes).toEqual([])
-				})
-		)
 })

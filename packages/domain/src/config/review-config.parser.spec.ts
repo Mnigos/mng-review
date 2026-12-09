@@ -13,7 +13,7 @@ const SPEC_DEFAULTS = {
 	risk_paths: [],
 	comments: { min_severity: 'medium', max_nits: 5, summary: true },
 	limits: {
-		max_runs_per_pr: 6,
+		max_runs_per_pr: 10,
 		max_file_kb: 300,
 		tokens_per_run: 2_000_000,
 		tokens_by_depth: DEFAULT_PRESET.limits.tokens_by_depth,
@@ -378,10 +378,9 @@ layer(Layer.empty)('mention command config', test => {
 	test.effect('reads the allowed logins and manual run limit', () =>
 		Effect.gen(function* () {
 			expect(
-				(yield* parseReviewConfig(
-					'commands: {allow: [author-a, AUTHOR-B], max_runs: 7}'
-				)).commands
-			).toEqual({ allow: ['author-a', 'AUTHOR-B'], max_runs: 7 })
+				(yield* parseReviewConfig('commands: {allow: [author-a, AUTHOR-B]}'))
+					.commands
+			).toEqual({ allow: ['author-a', 'AUTHOR-B'] })
 		})
 	)
 	test.effect('inherits omitted command settings on partial overrides', () =>
@@ -389,25 +388,21 @@ layer(Layer.empty)('mention command config', test => {
 			expect(
 				(yield* parseReviewConfig('commands: {allow: [author-a]}')).commands
 			).toEqual({ ...DEFAULT_PRESET.commands, allow: ['author-a'] })
-			expect(
-				(yield* parseReviewConfig('commands: {max_runs: 1}')).commands
-			).toEqual({ ...DEFAULT_PRESET.commands, max_runs: 1 })
 			expect((yield* parseReviewConfig('{}')).commands).toEqual(
 				DEFAULT_PRESET.commands
 			)
 		})
 	)
-	for (const value of ['0', '-1', '1.5', 'null', '"3"'])
-		test.effect(`rejects commands.max_runs ${value}`, () =>
-			Effect.gen(function* () {
-				const error = yield* parseReviewConfig(
-					`commands: {max_runs: ${value}}`
-				).pipe(Effect.flip)
-				expect(error).toBeInstanceOf(ConfigError)
-				expect(error.source).toBe(CONFIG_PATH)
-				expect(error.reason).toContain('commands.max_runs')
-			})
-		)
+	test.effect('rejects commands.max_runs, since commands have no cap', () =>
+		Effect.gen(function* () {
+			const error = yield* parseReviewConfig('commands: {max_runs: 3}').pipe(
+				Effect.flip
+			)
+			expect(error).toBeInstanceOf(ConfigError)
+			expect(error.source).toBe(CONFIG_PATH)
+			expect(error.reason).toContain('unknown key "commands.max_runs"')
+		})
+	)
 })
 
 layer(Layer.empty)('risk config', test => {

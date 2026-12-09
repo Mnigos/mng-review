@@ -33,7 +33,7 @@ export const DEFAULT_PRESET = {
 	risk_paths: [],
 	comments: { min_severity: 'medium', max_nits: 5, summary: true },
 	limits: {
-		max_runs_per_pr: 6,
+		max_runs_per_pr: 10,
 		max_file_kb: 300,
 		tokens_per_run: 2_000_000,
 		tokens_by_depth: { quick: 100_000, balanced: 300_000, deep: 800_000 },
@@ -52,7 +52,7 @@ export const DEFAULT_PRESET = {
 		always_review: ['review'],
 		depth: { quick: 'mng-review-quick', deep: 'mng-review-deep' },
 	},
-	commands: { allow: [], max_runs: 3 },
+	commands: { allow: [] },
 	disputes: { accept_intentional_up_to: 'medium', max_rounds: 1 },
 	verdict: { blocking_severity: 'medium', mode: 'approve', never_approve: [] },
 	models: {

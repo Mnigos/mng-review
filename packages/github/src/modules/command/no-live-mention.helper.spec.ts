@@ -126,7 +126,6 @@ layer(APP_MODE_OWNED)('reservation text', test => {
 								pullNumber: 17,
 								head: LINKS.head,
 								engineCommit: LINKS.engineCommit,
-								maxRuns: 3,
 								handle: 'mng-review',
 							})
 						).pipe(
@@ -165,7 +164,6 @@ layer(APP_MODE_OWNED)('reservation text', test => {
 							pullNumber: 17,
 							head: LINKS.head,
 							engineCommit: LINKS.engineCommit,
-							maxRuns: 3,
 							handle: 'mng-review',
 						})
 					).pipe(

@@ -48,10 +48,6 @@ export type SummaryWriteError = GitHubApiError | SummaryMarkerError
 
 /** A manual run to count before the endpoint is used. */
 export interface ManualRunInput extends PublishTarget {
-	/** `commands.max_runs` at the reviewed base. */
-	readonly maxRuns: number
-	/** The one agent the command named; unset for a full review. */
-	readonly agent?: string
 	/** The handle commands mention; a status review the reservation creates names it in a code span. */
 	readonly handle: string
 }

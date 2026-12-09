@@ -58,7 +58,7 @@ export const summaryMarkerSchema = Schema.Struct({
 	 * reply-only run on its head clears no change request. Unset when none failed.
 	 */
 	failed: Schema.optionalKey(Schema.Boolean),
-	/** Runs a command started, counted before the endpoint is used; `commands.max_runs` caps them. */
+	/** Runs a command started, counted before the endpoint is used; nothing caps them. */
 	manualRuns: Schema.optionalKey(countSchema),
 	/**
 	 * Bugs on `head` that got no thread (in the summary, or unposted): the last full review's, plus
