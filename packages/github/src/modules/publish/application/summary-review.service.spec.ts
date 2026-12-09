@@ -43,7 +43,9 @@ import {
 import type { SummaryDraft } from './summary-review.service.types'
 
 const TARGET = { pullNumber: 17, head: 'head', engineCommit: 'engine' } as const
-const RESERVE = { ...TARGET, maxRuns: 5, handle: 'review-bot' } as const
+const RESERVE = { ...TARGET, handle: 'review-bot' } as const
+/** Manual runs a summary already counts, more than any former command cap allowed. */
+const MANUAL_RUNS = 5
 const INLINE = [{ path: 'src/example.ts', line: 7, body: 'Finding' }] as const
 
 /** Records the prior marker and whether fallback rendering was requested. */
@@ -608,20 +610,25 @@ layer(TOKEN_MODE_OWNED)('SummaryReviewService', test => {
 				).toMatchObject({ runs: 0, manualRuns: 1 })
 			})
 	)
-	for (const count of [5, 6])
-		test.effect(`reservation at manual cap ${count} writes nothing`, () =>
-			Effect.gen(function* () {
-				const fixture = setup()
-				fixture.fake.reviews.push(
-					summaryReview({ ...SUMMARY_MARKER, manualRuns: count })
-				)
-				expect(
-					yield* SummaryReviewService.use(service =>
-						service.reserveManualRun(RESERVE)
-					).pipe(Effect.provide(fixture.layer))
-				).toBe(false)
-				expect(fixture.fake.writes).toEqual([])
-			})
+	for (const count of [5, 50])
+		test.effect(
+			`reservation after ${count} manual runs still counts one more`,
+			() =>
+				Effect.gen(function* () {
+					const fixture = setup()
+					fixture.fake.reviews.push(
+						summaryReview({ ...SUMMARY_MARKER, manualRuns: count })
+					)
+					expect(
+						yield* SummaryReviewService.use(service =>
+							service.reserveManualRun(RESERVE)
+						).pipe(Effect.provide(fixture.layer))
+					).toBe(true)
+					expect(
+						parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+							?.manualRuns
+					).toBe(count + 1)
+				})
 		)
 	test.effect(
 		'offline status edits the review body and retains the reviewed marker as unfinished',
@@ -840,7 +847,7 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 				// The newest summary was built on an older one with fewer runs.
 				fixture.fake.reviews.push(
 					summaryReview(
-						{ ...SUMMARY_MARKER, manualRuns: RESERVE.maxRuns },
+						{ ...SUMMARY_MARKER, manualRuns: MANUAL_RUNS },
 						{ author }
 					),
 					summaryReview(
@@ -852,8 +859,11 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 					yield* SummaryReviewService.use(service =>
 						service.reserveManualRun(RESERVE)
 					).pipe(Effect.provide(fixture.layer))
-				).toBe(false)
-				expect(fixture.fake.writes).toEqual([])
+				).toBe(true)
+				expect(
+					parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+						?.manualRuns
+				).toBe(MANUAL_RUNS + 1)
 			})
 	)
 	for (const editor of [null, 'writer'] as const)
@@ -873,7 +883,7 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 						)
 					)
 					const sticky = appSummary(
-						{ ...SUMMARY_MARKER, runs: 9, manualRuns: RESERVE.maxRuns },
+						{ ...SUMMARY_MARKER, runs: 9, manualRuns: MANUAL_RUNS },
 						{
 							isMinimized: true,
 							editor: editor && { __typename: 'User', login: editor },
@@ -882,7 +892,7 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 					fixture.fake.comments.push(sticky)
 					const counts = editor
 						? { runs: 2, manualRuns: 1 }
-						: { runs: 9, manualRuns: RESERVE.maxRuns }
+						: { runs: 9, manualRuns: MANUAL_RUNS }
 					expect(
 						yield* SummaryReviewService.use(service =>
 							service.readPrior(17)
@@ -892,7 +902,7 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 						yield* SummaryReviewService.use(service =>
 							service.reserveManualRun(RESERVE)
 						).pipe(Effect.provide(fixture.layer))
-					).toBe(editor !== null)
+					).toBe(true)
 					expect(
 						yield* SummaryReviewService.use(service =>
 							service.write(17, draft())
@@ -900,20 +910,19 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 					).toMatchObject({
 						marker: {
 							runs: counts.runs + 1,
-							manualRuns: editor ? 2 : RESERVE.maxRuns,
+							manualRuns: editor ? 2 : MANUAL_RUNS + 1,
 						},
 					})
 					// Counting only: the write edits, minimizes and deletes no hidden sticky comment.
 					expect(fixture.fake.comments).toEqual([sticky])
 				})
 		)
-	for (const capped of [false, true])
+	for (const manualRuns of [2, MANUAL_RUNS])
 		test.effect(
-			`a minimized sticky summary that is the only one carries its counts ${capped ? 'to the cap' : 'into the reservation'}`,
+			`a minimized sticky summary that is the only one carries ${manualRuns} manual runs into the reservation`,
 			() =>
 				Effect.gen(function* () {
 					const fixture = setup({}, APP_IDENTITY)
-					const manualRuns = capped ? RESERVE.maxRuns : 2
 					const sticky = appSummary(
 						{ ...SUMMARY_MARKER, runs: 9, manualRuns },
 						{ isMinimized: true }
@@ -928,21 +937,17 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 						yield* SummaryReviewService.use(service =>
 							service.reserveManualRun(RESERVE)
 						).pipe(Effect.provide(fixture.layer))
-					).toBe(!capped)
+					).toBe(true)
 					expect(
 						fixture.fake.reviews.map(review => parseSummaryMarker(review.body))
-					).toEqual(
-						capped
-							? []
-							: [
-									{
-										v: SUMMARY_MARKER.v,
-										runs: 9,
-										finished: false,
-										manualRuns: manualRuns + 1,
-									},
-								]
-					)
+					).toEqual([
+						{
+							v: SUMMARY_MARKER.v,
+							runs: 9,
+							finished: false,
+							manualRuns: manualRuns + 1,
+						},
+					])
 					// Counting only: the reservation edits, minimizes and deletes no hidden sticky comment.
 					expect(fixture.fake.comments).toEqual([sticky])
 				})
@@ -1069,37 +1074,32 @@ layer(APP_MODE_OWNED)('SummaryReviewService incomplete list reads', test => {
 				})
 			})
 	)
-	for (const agent of [undefined, 'storage'] as const)
-		test.effect(
-			`a reservation for ${agent === undefined ? 'a full review' : 'one agent'} at the cap over an unfinished newest summary ${agent === undefined ? 'counts it' : 'refuses'}`,
-			() =>
-				Effect.gen(function* () {
-					const fixture = setup({}, APP_IDENTITY)
-					fixture.fake.reviews.push(
-						summaryReview(
-							{
-								...SUMMARY_MARKER,
-								runs: 6,
-								manualRuns: RESERVE.maxRuns,
-								finished: false,
-								failed: true,
-							},
-							{ author: { __typename: 'Bot', login: APP_IDENTITY.login } }
-						)
+	test.effect(
+		'a reservation over an unfinished newest summary counts the run',
+		() =>
+			Effect.gen(function* () {
+				const fixture = setup({}, APP_IDENTITY)
+				fixture.fake.reviews.push(
+					summaryReview(
+						{
+							...SUMMARY_MARKER,
+							runs: 6,
+							manualRuns: MANUAL_RUNS,
+							finished: false,
+							failed: true,
+						},
+						{ author: { __typename: 'Bot', login: APP_IDENTITY.login } }
 					)
-					// Only a full review can replace the hold, so only it passes the cap.
-					expect(
-						yield* SummaryReviewService.use(service =>
-							service.reserveManualRun({
-								...RESERVE,
-								...(agent === undefined ? {} : { agent }),
-							})
-						).pipe(Effect.provide(fixture.layer))
-					).toBe(agent === undefined)
-					expect(
-						parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
-							?.manualRuns
-					).toBe(RESERVE.maxRuns + (agent === undefined ? 1 : 0))
-				})
-		)
+				)
+				expect(
+					yield* SummaryReviewService.use(service =>
+						service.reserveManualRun(RESERVE)
+					).pipe(Effect.provide(fixture.layer))
+				).toBe(true)
+				expect(
+					parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+						?.manualRuns
+				).toBe(MANUAL_RUNS + 1)
+			})
+	)
 })

@@ -627,7 +627,6 @@ layer(APP_MODE_OWNED)('SummaryReviewService commit ownership', test => {
 						head: 'reviewed-head',
 						engineCommit: 'engine',
 						handle: 'mng-review',
-						maxRuns: 10,
 					})
 				).toBeTruthy()
 				expect(fixture.fake.reviewCommitReads).toEqual([

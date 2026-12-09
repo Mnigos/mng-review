@@ -17,7 +17,6 @@ import {
 	toHiddenSummaryComments,
 	toSummaryComments,
 } from '../domain/summary-comment.helper'
-import { isManualRunCapped } from '../domain/summary-marker.helper'
 import {
 	getPriorMarker,
 	getPriorSummary,
@@ -214,8 +213,7 @@ export const SummaryReviewServiceLive = Layer.effect(
 		 * current identity wrote it, hidden or not; with no review, the current identity's old sticky
 		 * comment; otherwise a `COMMENT` review with one status line over the carried marker, which
 		 * the run's own write edits or hides. It hides nothing itself, and counts nothing once a list
-		 * read of the run left a node out. Past the cap it still counts a full review while the newest
-		 * marker is unfinished (`isManualRunCapped`).
+		 * read of the run left a node out. Commands have no cap, so it never refuses a count otherwise.
 		 */
 		const reserveManualRun = Effect.fn('SummaryReviewService.reserveManualRun')(
 			function* (input: ManualRunInput) {
@@ -233,7 +231,6 @@ export const SummaryReviewServiceLive = Layer.effect(
 					found.summaries,
 					found.hidden
 				)
-				if (isManualRunCapped(counted, input.maxRuns, input.agent)) return false
 				const latest = found.reviews.at(-1)
 				if (latest?.mine && prior) {
 					const { body } = toReservedSummary(prior)

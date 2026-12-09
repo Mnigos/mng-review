@@ -395,7 +395,7 @@ layer(FileSystemLayer)('prepare converse target', test => {
 							...SUMMARY_MARKER,
 							head: fixture.base,
 							runs: fixture.rules.config.limits.max_runs_per_pr,
-							manualRuns: fixture.rules.config.commands.max_runs,
+							manualRuns: 3,
 						},
 						{ author: { __typename: 'Bot', login: 'github-actions' } }
 					)

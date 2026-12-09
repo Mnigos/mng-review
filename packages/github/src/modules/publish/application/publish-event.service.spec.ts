@@ -2802,10 +2802,10 @@ function appReview(
 	)
 }
 
-/** An unfinished marker an incomplete write left on the head, with both run caps reached. */
+/** An unfinished marker an incomplete write left on the head, past the push run cap. */
 const CAPPED_HOLD = {
 	runs: RULES.config.limits.max_runs_per_pr,
-	manualRuns: RULES.config.commands.max_runs,
+	manualRuns: 3,
 	finished: false,
 	failed: true,
 } as const
@@ -2874,7 +2874,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 				})
 		)
 		test.effect(
-			'a review command past both run caps is reserved over an unfinished summary and its complete run clears it',
+			'a review command past the push run cap is reserved over an unfinished summary and its complete run clears it',
 			() =>
 				Effect.gen(function* () {
 					const fixture = publishEventFixture()
@@ -2885,7 +2885,6 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 								pullNumber: 17,
 								head: fixture.head,
 								engineCommit: 'engine',
-								maxRuns: RULES.config.commands.max_runs,
 								handle: 'review-bot',
 							})
 						).pipe(Effect.provide(fixture.summary))

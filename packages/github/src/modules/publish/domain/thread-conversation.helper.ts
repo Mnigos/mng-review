@@ -101,9 +101,10 @@ export function countDisputes(
 }
 
 /**
- * True when an owner cleared a waiting thread: `resolver`, who resolved it on GitHub, is an admin
- * or a login in `commands.allow` that still has write access. `roles` holds the resolvers' access
- * by lower-case login; one missing from it, as after a failed lookup, clears nothing.
+ * True when an owner cleared a waiting thread: `resolver`, who resolved it on GitHub, is an admin,
+ * a maintainer or a login in `commands.allow` that still has write access. `roles` holds the
+ * resolvers' access by lower-case login; one missing from it, as after a failed lookup, clears
+ * nothing.
  */
 export function getOwnerCleared(
 	resolver: string | undefined,

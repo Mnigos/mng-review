@@ -3,8 +3,6 @@ import type { Rules } from '@mng-review/engine'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { GitHubApiService } from '../../../platform/github-api.service'
 import { OwnedIdentities } from '../../../platform/owned-identities.context'
-import { SummaryReviewService } from '../../publish/application/summary-review.service'
-import { isManualRunCapped } from '../../publish/domain/summary-marker.helper'
 import { isOwnerAccess } from '../domain/command-access.helper'
 import { getCommandHandle } from '../domain/command-handle.helper'
 import type {
@@ -50,10 +48,9 @@ function getAuthorDenial(
 /**
  * Decides whether a pull request comment starts a review, before any secret or model is used: a
  * new comment a person wrote, with a mention command for the configured handle, still unchanged
- * when read again, by an admin or a login in `commands.allow` that still has write access, naming
- * a declared agent if any, on an open pull request from this repository with full commits, below
- * `commands.max_runs` counted over the owned identities' summary, which a full review passes while
- * the newest summary is unfinished (`isManualRunCapped`). Any GitHub error denies.
+ * when read again, by an admin, a maintainer or a login in `commands.allow` that still has write
+ * access, naming a declared agent if any, on an open pull request from this repository with full
+ * commits. Commands have no run cap. Any GitHub error denies.
  */
 export class CommandAuthorizeService extends Context.Service<
 	CommandAuthorizeService,
@@ -68,11 +65,10 @@ export const CommandAuthorizeServiceLive = Layer.effect(
 	CommandAuthorizeService,
 	Effect.gen(function* () {
 		const api = yield* GitHubApiService
-		const summaries = yield* SummaryReviewService
 
 		/**
-		 * True when the commenter may start a review: the built-in `admin` role, never a custom one, or
-		 * a login in `commands.allow` that still has write access.
+		 * True when the commenter may start a review: the built-in `admin` or `maintain` role, never a
+		 * custom one, or a login in `commands.allow` that still has write access.
 		 */
 		const isAllowed = Effect.fn('CommandAuthorizeService.isAllowed')(function* (
 			login: string,
@@ -100,7 +96,9 @@ export const CommandAuthorizeServiceLive = Layer.effect(
 				return deny('the comment changed since it was posted')
 			const { commands } = rules.config
 			if (!(yield* isAllowed(comment.login, commands.allow)))
-				return deny('the commenter is not an admin and not in commands.allow')
+				return deny(
+					'the commenter is not an admin or maintainer and not in commands.allow'
+				)
 			if (
 				command.agent !== undefined &&
 				!rules.agents.some(agent => agent.name === command.agent)
@@ -112,9 +110,6 @@ export const CommandAuthorizeServiceLive = Layer.effect(
 				return deny('the pull request comes from a fork')
 			if (!isCommitSha(pr.base.sha) || !isCommitSha(pr.head.sha))
 				return deny('the pull request has no valid commits')
-			const prior = yield* summaries.readPrior(comment.issueNumber)
-			if (isManualRunCapped(prior, commands.max_runs, command.agent))
-				return deny(`commands.max_runs reached (${commands.max_runs})`)
 			return {
 				status: 'authorized',
 				pullNumber: pr.number,
