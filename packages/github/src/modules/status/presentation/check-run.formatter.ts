@@ -1,11 +1,21 @@
-import type { KeptFinding } from '@mng-review/domain'
+import type { KeptFinding, PlannedRun } from '@mng-review/domain'
 import type { AgentRunReport } from '@mng-review/engine'
 import { escapeMarkdown, toCodeSpan } from '../../../utils/markdown.util'
+import { toTitleCase } from '../../../utils/title-case.util'
 import { toKindTag } from '../../publish/presentation/thread-comment.formatter'
 
-/** A check run's name for an agent: `MNG Review · <agent>`. */
-export function toCheckName(agent: string): string {
-	return `MNG Review · ${agent}`
+/** What a check run is named after: the agent's name and its title, which is the name when unset. */
+type CheckAgent = Pick<PlannedRun, 'name' | 'title'>
+
+/**
+ * A check run's name for an agent, `MNG Review - <title>` in title case: the front-matter title
+ * (`PR hygiene` gives `MNG Review - PR Hygiene`), or, without one, the kebab-case name as words
+ * (`data-store` gives `MNG Review - Data Store`).
+ */
+export function toCheckName(agent: CheckAgent): string {
+	const title =
+		agent.title === agent.name ? agent.name.replaceAll('-', ' ') : agent.title
+	return `MNG Review - ${toTitleCase(title)}`
 }
 
 /** A check's one-line title: how the agent ended and its findings by count. */
