@@ -10,11 +10,13 @@ import {
 	getOutlivedReview,
 	getStaleApprovals,
 	getStaleChangeRequests,
+	isCurrentRun,
 	type WriteHeads,
 } from '../domain/summary-review.helper'
 import {
 	toBlockedApprovalMessage,
 	toClearedMessage,
+	toOffDefaultMessage,
 	toOutlivedReviewMessage,
 	toReplacedApprovalMessage,
 	toStaleApprovalMessage,
@@ -82,7 +84,7 @@ export class ReviewDismissService extends Context.Service<
 		 * After a write: the owned change requests a clearing write leaves stale
 		 * (`getStaleChangeRequests`, through `liftRequests`) and the owned approvals that outlived
 		 * the current head (`getStaleApprovals`), among `reviews` as read before the write, and the
-		 * review the write left when a push landed right after it (`getOutlivedReview`; a change
+		 * review the write left when a push or a new base landed right after it (`getOutlivedReview`; a change
 		 * request through `liftRequests`). An incomplete run still dismisses the approvals and an
 		 * outlived approval, which only lowers approval, and one that blocks withdraws the current
 		 * identity's approvals of the head (`withdrawApprovals`).
@@ -144,7 +146,7 @@ export const ReviewDismissServiceLive = Layer.effect(
 				evidence !== undefined &&
 				evidence.kind !== 'offline' &&
 				isBlocking(evidence.verdict)
-			if (!blocks || heads.current !== heads.head || !(yield* isReadIncomplete))
+			if (!blocks || !isCurrentRun(heads) || !(yield* isReadIncomplete))
 				return NOTHING_DISMISSED
 			const ids = reviews.flatMap(review =>
 				review.state === 'APPROVED' &&
@@ -169,8 +171,8 @@ export const ReviewDismissServiceLive = Layer.effect(
 				written: DismissedAfter
 			) {
 				const { current, identities } = yield* OwnedIdentities
-				// A push that landed after the write leaves the clearing evidence on an older head.
-				const cleared = heads.current === heads.head
+				// A push or a new base after the write leaves the clearing evidence on what the run reviewed.
+				const cleared = isCurrentRun(heads)
 				const requests = yield* liftRequests(
 					pullNumber,
 					cleared
@@ -198,29 +200,36 @@ export const ReviewDismissServiceLive = Layer.effect(
 						.map(review => review.databaseId)
 				)
 				const latest = heads.current ?? heads.head
+				const offDefault = heads.offDefault === true
 				const approvals = yield* dismiss(
 					pullNumber,
 					stale.filter(id => !onHead.has(id)),
-					toStaleApprovalMessage(latest)
+					offDefault ? toOffDefaultMessage() : toStaleApprovalMessage(latest)
 				)
 				const replaced = yield* dismiss(
 					pullNumber,
 					stale.filter(id => onHead.has(id)),
-					toReplacedApprovalMessage(latest)
+					offDefault ? toOffDefaultMessage() : toReplacedApprovalMessage(latest)
 				)
 				// The read before the write did not hold the review it just left.
-				const outlived = getOutlivedReview(written, heads.current)
+				const outlived = getOutlivedReview(written, heads)
 				const own = yield* (
 					written.review.state === 'CHANGES_REQUESTED' ? liftRequests : dismiss
 				)(
 					pullNumber,
 					outlived === undefined ? [] : [outlived],
-					toOutlivedReviewMessage(latest)
+					offDefault &&
+						[undefined, written.review.commit].includes(heads.current)
+						? toOffDefaultMessage()
+						: toOutlivedReviewMessage(latest)
 				)
 				const withdrawn = yield* withdrawApprovals(
 					pullNumber,
 					heads,
-					reviews.filter(review => review.databaseId !== written.id),
+					reviews.filter(
+						({ databaseId: id }) =>
+							id !== written.id && (id === null || !stale.includes(id))
+					),
 					written.evidence
 				)
 				const outcomes = [requests, approvals, replaced, own, withdrawn]

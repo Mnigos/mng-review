@@ -148,6 +148,7 @@ function setup(
 	const input = {
 		pullNumber: 17,
 		head,
+		baseBranch: 'main',
 		engineCommit: 'engine',
 		rules: RULES,
 		report: {
@@ -733,6 +734,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 						v: SUMMARY_MARKER.v,
 						runs: 1,
 						head: fixture.head,
+						base: 'main',
 						finished: true,
 					})
 					expect(fixture.fake.threads).toEqual([])
@@ -1198,7 +1200,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 				'incomplete',
 			] as const)
 				test.effect(
-					`${outcome} run with prior ${prior} writes only the last finished head`,
+					`${outcome} run with prior ${prior} records the last finished head and base`,
 					() =>
 						Effect.gen(function* () {
 							const fixture = setup()
@@ -1208,7 +1210,9 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 									body: toMarkerComment('summary', {
 										v: SUMMARY_MARKER.v,
 										runs: 3,
-										...(prior === 'with-head' ? { head: 'last-finished' } : {}),
+										...(prior === 'with-head'
+											? { head: 'last-finished', base: 'main' }
+											: {}),
 									}),
 								})
 							const reviewed = {
@@ -1252,6 +1256,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 								v: SUMMARY_MARKER.v,
 								runs: prior === 'absent' ? 1 : 4,
 								finished: outcome === 'finished',
+								base: 'main',
 								...(expectedHead === undefined ? {} : { head: expectedHead }),
 							}
 							expect(
@@ -1579,7 +1584,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 									manualRuns: 2,
 									...(previous === 'legacy'
 										? {}
-										: { finished: previous !== 'unfinished' }),
+										: { finished: previous !== 'unfinished', base: 'main' }),
 								}),
 							})
 						const publisher = yield* PublishService.pipe(
@@ -1655,6 +1660,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 										...summary(),
 										body: toMarkerComment('summary', {
 											...SUMMARY_MARKER,
+											base: 'main',
 											head: fixture.head,
 											runs: 2,
 											manualRuns: 1,
@@ -1663,6 +1669,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 									})
 								const fresh = {
 									...SUMMARY_MARKER,
+									base: 'main',
 									runs: 7,
 									manualRuns: 3,
 									head:
@@ -1735,6 +1742,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 						const fresh = {
 							...SUMMARY_MARKER,
 							head: 'new-full-review-head',
+							base: 'main',
 							runs: 7,
 							manualRuns: 3,
 							finished: !finished,
@@ -1766,6 +1774,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							...fresh,
 							runs: 8,
 							head: finished ? fixture.head : fresh.head,
+							base: finished ? 'main' : fresh.base,
 							finished,
 						})
 						expect(body).toContain(`**Verdict: ${verdict}**`)
@@ -1810,6 +1819,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 						runs: 5,
 						manualRuns: 2,
 						head: fixture.head,
+						base: 'main',
 						finished: true,
 					})
 					expect(reviewBody(fixture.fake)).toContain('**Verdict: ready**')
@@ -1833,6 +1843,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							const fixture = setup()
 							const prior = {
 								...SUMMARY_MARKER,
+								base: 'main',
 								head:
 									previous === 'same-head'
 										? fixture.head
@@ -2057,6 +2068,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							v: SUMMARY_MARKER.v,
 							runs: 1,
 							head: fixture.head,
+							base: 'main',
 							finished: true,
 						})
 						if (place === 'unposted')
@@ -2085,6 +2097,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							v: SUMMARY_MARKER.v,
 							runs: 2,
 							head: fixture.head,
+							base: 'main',
 							finished: true,
 							unthreadedBugs: 1,
 						})
@@ -2134,6 +2147,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							v: SUMMARY_MARKER.v,
 							runs: 3,
 							head: fixture.head,
+							base: 'main',
 							finished: true,
 						})
 					})
@@ -2171,6 +2185,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 								v: SUMMARY_MARKER.v,
 								runs: 1,
 								head: fixture.head,
+								base: 'main',
 								finished: true,
 								unthreadedBugs: 2,
 							})
@@ -2218,6 +2233,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 								v: SUMMARY_MARKER.v,
 								runs: 2,
 								head: fixture.head,
+								base: 'main',
 								finished: false,
 								unthreadedBugs: openBugs,
 							})
@@ -2239,6 +2255,8 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 								yield* StatusReportService.use(service =>
 									service.report({
 										head: fixture.head,
+										pullNumber: fixture.input.pullNumber,
+										baseBranch: fixture.input.baseBranch,
 										report: reviewed,
 										verdict: published.verdict,
 										openBugs: published.openBugs,
@@ -2246,7 +2264,11 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 									})
 								).pipe(
 									Effect.provide(
-										StatusReportServiceLive.pipe(Layer.provide(statuses.layer))
+										StatusReportServiceLive.pipe(
+											Layer.provide(
+												Layer.merge(statuses.layer, fixture.fake.api)
+											)
+										)
 									)
 								)
 							).toEqual({ checks: 1, status: true })
@@ -2269,6 +2291,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 								v: SUMMARY_MARKER.v,
 								runs: 3,
 								head: fixture.head,
+								base: 'main',
 								finished: true,
 							})
 							expect(reviewBody(fixture.fake)).not.toContain(
@@ -2284,6 +2307,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 						const fixture = setup()
 						const prior = {
 							...SUMMARY_MARKER,
+							base: 'main',
 							head: sameHead ? fixture.head : 'other-head',
 							finished: true,
 							unthreadedBugs: 2,
@@ -2357,6 +2381,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							v: SUMMARY_MARKER.v,
 							runs: 1,
 							head: fixture.head,
+							base: 'main',
 							finished: true,
 							unthreadedBugs: 1,
 						}
@@ -2397,6 +2422,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							v: SUMMARY_MARKER.v,
 							runs: 3,
 							head: fixture.head,
+							base: 'main',
 							finished: true,
 						})
 						expect(reviewBody(fixture.fake)).not.toContain(
@@ -2451,6 +2477,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 							const fixture = setup()
 							const marker = {
 								...SUMMARY_MARKER,
+								base: 'main',
 								head: sameMarkerHead ? fixture.head : 'other-head',
 								finished: true,
 								unthreadedBugs: 2,
@@ -3369,6 +3396,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 					expect(parseReplyMarker(answer.body)).toEqual({
 						v: SUMMARY_MARKER.v,
 						action: 'needs-owner',
+						base: 'main',
 						commit: fixture.head,
 						reply: 42,
 						unsettled: true,
@@ -3384,6 +3412,7 @@ layer(TOKEN_MODE_OWNED, { excludeTestServices: true })(
 						runs: 1,
 						finished: true,
 						head: fixture.head,
+						base: 'main',
 						needsOwner: ['thread'],
 					})
 				})

@@ -31,6 +31,7 @@ export function toAuthorizeOutputs(
 		authorized: 'true',
 		pull_number: String(decision.pullNumber),
 		base_sha: decision.base,
+		base_ref: decision.baseRef,
 		head_sha: decision.head,
 		depth: decision.depth ?? '',
 		agent: decision.agent ?? '',

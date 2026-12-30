@@ -43,6 +43,12 @@ inputs:
     description: Command and converse mode, the base commit the authorize or find job checked.
     required: false
     default: ''
+  target-base-ref:
+    description: >-
+      Command mode only, the base branch the authorize job checked; the bot approves only while the
+      pull request is still into it.
+    required: false
+    default: ''
   target-head:
     description: Command and converse mode, the head commit the authorize or find job checked.
     required: false
@@ -108,9 +114,12 @@ runs:
         MNG_REVIEW_APP_SLUG: ${{ inputs.app-slug }}
         MNG_REVIEW_APP_TOKEN: ${{ inputs.app-token }}
         MNG_REVIEW_MINTED_APP_SLUG: ${{ inputs.app-token-slug }}
+        # Names the branch whose rules list the others that may turn the status green.
+        MNG_REVIEW_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         MNG_REVIEW_TRIGGER: ${{ inputs.trigger }}
         MNG_REVIEW_TARGET_PR: ${{ inputs.target-pr }}
         MNG_REVIEW_TARGET_BASE: ${{ inputs.target-base }}
+        MNG_REVIEW_TARGET_BASE_REF: ${{ inputs.target-base-ref }}
         MNG_REVIEW_TARGET_HEAD: ${{ inputs.target-head }}
         MNG_REVIEW_COMMAND_DEPTH: ${{ inputs.command-depth }}
         MNG_REVIEW_COMMAND_AGENT: ${{ inputs.command-agent }}

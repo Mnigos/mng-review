@@ -259,8 +259,11 @@ export const openPullRequestSchema = Schema.Struct({
 	base: Schema.Struct({
 		sha: Schema.String,
 		/** The base branch; the risk sweep dispatches only for the default branch. */
-		ref: Schema.optionalKey(Schema.String),
-		repo: Schema.Struct({ full_name: Schema.String }),
+		ref: Schema.String,
+		repo: Schema.Struct({
+			full_name: Schema.String,
+			default_branch: Schema.String,
+		}),
 	}),
 	head: Schema.Struct({
 		sha: Schema.String,
@@ -293,7 +296,11 @@ export const pullRequestSchema = Schema.Struct({
 	base: Schema.Struct({
 		sha: Schema.String,
 		ref: Schema.String,
-		repo: Schema.Struct({ full_name: Schema.String }),
+		repo: Schema.Struct({
+			full_name: Schema.String,
+			/** The bot approves only a pull request into it. */
+			default_branch: Schema.String,
+		}),
 	}),
 	head: Schema.Struct({
 		sha: Schema.String,

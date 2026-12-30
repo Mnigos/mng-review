@@ -57,6 +57,7 @@ export function publishEventFixture(
 	const input = {
 		pullNumber: 17,
 		head,
+		baseBranch: 'main',
 		engineCommit: 'engine',
 		rules: RULES,
 		report: {

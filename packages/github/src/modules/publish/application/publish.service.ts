@@ -126,7 +126,7 @@ export const PublishServiceLive = Layer.effect(
 		) {
 			const { report, pullNumber } = input
 			const links = toBlobLinks(config, input)
-			const first = yield* reads.readAll(pullNumber)
+			const first = yield* reads.readAll(pullNumber, input.baseBranch)
 			const found = first.threads
 			const agents = new Map(
 				input.rules.agents.map(agent => [agent.name, agent])
@@ -203,7 +203,7 @@ export const PublishServiceLive = Layer.effect(
 			const edited = yield* places.keepCheckedEdits(draft, input.head)
 			const unsettled = yield* conversation.settle(first.raw, answered)
 			// Read again after the answers; a failed read keeps the first, unseen reopened threads too.
-			const second = yield* reads.readAll(pullNumber).pipe(
+			const second = yield* reads.readAll(pullNumber, input.baseBranch).pipe(
 				Effect.map(read => ({ ...read, reread: true })),
 				Effect.orElseSucceed(() => ({ ...first, reread: false }))
 			)
@@ -257,6 +257,7 @@ export const PublishServiceLive = Layer.effect(
 			) =>
 				({
 					head: checked.head,
+					base: input.baseBranch,
 					partial: checked.partial,
 					finished: isFinished(report),
 					failed: hasFailedRuns(report),
@@ -266,6 +267,7 @@ export const PublishServiceLive = Layer.effect(
 			const written = yield* summaries
 				.write(pullNumber, {
 					head: input.head,
+					baseBranch: input.baseBranch,
 					comments: onLine.map(thread => ({
 						path: thread.finding.path,
 						line: thread.finding.line,
@@ -273,7 +275,7 @@ export const PublishServiceLive = Layer.effect(
 					})),
 					fresh: posting,
 					render: (prior, inline, moved, incomplete, counted) => {
-						// A push after the head check: partial, so the marker keeps the previous head and flags.
+						// A push or a new base after the check: partial, so the marker keeps the previous head and flags.
 						const checked = moved ? { ...run, partial: true, moved } : run
 						const plan = toPlan(inline)
 						const { update: waitUpdate, held } = toWaits(incomplete)

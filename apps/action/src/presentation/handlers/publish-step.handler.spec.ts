@@ -1,8 +1,11 @@
 import { layer } from '@effect/vitest'
+import { ConfigError } from '@mng-review/domain'
+import { RulesService } from '@mng-review/engine'
 import {
 	GitHubApiError,
 	GitHubConfig,
 	GitHubWriteConfigLive,
+	OTHER_BRANCH_STATUS,
 	parseSummaryMarker,
 	toMarkerComment,
 } from '@mng-review/github'
@@ -48,6 +51,134 @@ import {
 afterEach(() => {
 	cleanupRepos()
 })
+
+layer(FileSystemLayer, { excludeTestServices: true })(
+	'publish status on the reviewed base',
+	test => {
+		for (const [scenario, listed, retargeted, state] of [
+			['a branch that lists itself', [], false, 'pending'],
+			['a branch listed by main', ['lenient'], false, 'success'],
+			[
+				'a branch that only matches a prefix',
+				['lenient-extra'],
+				false,
+				'pending',
+			],
+			['unavailable default branch rules', undefined, false, 'pending'],
+			[
+				'a retarget to main after the review write',
+				['lenient'],
+				true,
+				'pending',
+			],
+		] as const)
+			test.effect(`a covered review of ${scenario} writes ${state}`, () =>
+				Effect.gen(function* () {
+					const fixture = stepFixture(undefined, true)
+					const fs = yield* FileSystem.FileSystem
+					const pr = fixture.api.command.pullRequest
+					const reviewed = {
+						...pr,
+						base: { ...pr.base, ref: 'lenient', sha: fixture.base },
+						head: { ...pr.head, sha: fixture.head },
+					}
+					fixture.api.command.pullRequest = retargeted
+						? { ...reviewed, base: { ...reviewed.base, ref: 'main' } }
+						: reviewed
+					if (retargeted)
+						fixture.api.pullRequestSnapshots.push(
+							reviewed,
+							reviewed,
+							reviewed,
+							reviewed
+						)
+					const payload = eventPayload()
+					yield* fs.writeFileString(
+						fixture.environment.GITHUB_EVENT_PATH,
+						JSON.stringify({
+							...payload,
+							pull_request: {
+								...payload.pull_request,
+								base: {
+									...payload.pull_request.base,
+									ref: 'lenient',
+									sha: fixture.base,
+								},
+								head: { ...payload.pull_request.head, sha: fixture.head },
+							},
+						})
+					)
+					yield* fs.writeFileString(
+						fixture.paths.outcome,
+						JSON.stringify({
+							...fixture.file,
+							report: {
+								...fixture.report,
+								agents: fixture.report.agents.filter(
+									agent => agent.status === 'ok'
+								),
+								bugs: [],
+								nits: [],
+								rejected: [],
+								blocking: false,
+							},
+						})
+					)
+					yield* fs.writeFileString(
+						fixture.paths.result,
+						JSON.stringify({ version: 1 })
+					)
+					const loadSpy = vi.fn((source: string | undefined) => {
+						const branches = source === fixture.base ? ['lenient'] : listed
+						if (branches === undefined)
+							return Effect.fail(
+								new ConfigError({
+									source: '.mng/review.yml',
+									reason: 'missing default branch rules',
+								})
+							)
+						return Effect.succeed({
+							...fixture.rules,
+							config: {
+								...fixture.rules.config,
+								verdict: {
+									...fixture.rules.config.verdict,
+									status_branches: branches,
+								},
+							},
+						})
+					})
+					yield* runPublishStep.pipe(
+						Effect.provide(
+							fixture.publishWithRules(
+								Layer.succeed(RulesService, { load: loadSpy })
+							)
+						),
+						Effect.provide(
+							fixture.envLayer({ MNG_REVIEW_DEFAULT_BRANCH: 'main' })
+						)
+					)
+					expect(
+						JSON.parse(yield* fs.readFileString(fixture.paths.result))
+					).toMatchObject({
+						publish: {
+							status: 'published',
+							result: { verdict: 'ready', event: 'COMMENT', finished: true },
+						},
+					})
+					expect(fixture.status.statuses).toEqual([
+						state === 'success'
+							? { sha: fixture.head, state, description: 'no open bug thread' }
+							: { sha: fixture.head, ...OTHER_BRANCH_STATUS },
+					])
+					expect(loadSpy.mock.calls).toEqual([
+						[fixture.base],
+						['refs/remotes/origin/main'],
+					])
+				})
+			)
+	}
+)
 
 layer(FileSystemLayer, { excludeTestServices: true })(
 	'publish step with no endpoint variables or model layer',
@@ -184,6 +315,7 @@ layer(FileSystemLayer, { excludeTestServices: true })(
 							engineCommit: direct.file.binding.engineCommit ?? undefined,
 							pullNumber: direct.file.binding.pullNumber,
 							head: direct.head,
+							baseBranch: 'main',
 							event: yield* parsePullRequestEvent(
 								yield* fs.readFileString(direct.environment.GITHUB_EVENT_PATH)
 							),
@@ -313,6 +445,78 @@ layer(FileSystemLayer, { excludeTestServices: true })(
 layer(FileSystemLayer, { excludeTestServices: true })(
 	'publish command trust boundary',
 	test => {
+		for (const [trigger, baseRef, reviewedBase, event, finished] of [
+			['push', 'develop', 'main', 'APPROVE', true],
+			['command', 'main', 'main', 'APPROVE', true],
+			['command', 'develop', 'develop', 'COMMENT', false],
+			['command', undefined, '', 'COMMENT', false],
+		] as const)
+			test.effect(
+				`a ${trigger} with target base ref ${baseRef ?? 'unset'} uses the reviewed base ${reviewedBase || '(empty)'} and posts ${event}`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = stepFixture(undefined, true)
+						const fs = yield* FileSystem.FileSystem
+						const pr = fixture.api.command.pullRequest
+						fixture.api.command.pullRequest = {
+							...pr,
+							base: { ...pr.base, sha: fixture.base },
+							head: { ...pr.head, sha: fixture.head },
+						}
+						yield* fs.writeFileString(
+							fixture.paths.outcome,
+							JSON.stringify({
+								...fixture.file,
+								binding: { ...fixture.file.binding, trigger },
+								report: {
+									...fixture.report,
+									bugs: [],
+									nits: [],
+									rejected: [],
+									blocking: false,
+									agents: fixture.report.agents.filter(
+										agent => agent.status === 'ok'
+									),
+								},
+							})
+						)
+						yield* fs.writeFileString(
+							fixture.paths.result,
+							JSON.stringify({ version: 1 })
+						)
+						yield* runPublishStep.pipe(
+							Effect.provide(fixture.publishRunLayer),
+							Effect.provide(
+								fixture.envLayer({
+									MNG_REVIEW_TRIGGER: trigger,
+									MNG_REVIEW_TARGET_PR: '17',
+									MNG_REVIEW_TARGET_BASE: fixture.base,
+									MNG_REVIEW_TARGET_HEAD: fixture.head,
+									...(baseRef === undefined
+										? {}
+										: { MNG_REVIEW_TARGET_BASE_REF: baseRef }),
+								})
+							)
+						)
+						expect(
+							JSON.parse(yield* fs.readFileString(fixture.paths.result))
+						).toMatchObject({
+							publish: {
+								status: 'published',
+								result: {
+									verdict: finished ? 'ready' : 'incomplete',
+									event,
+									finished,
+								},
+							},
+						})
+						expect(
+							fixture.api.writes
+								.filter(write => write.method === 'review')
+								.map(write => write.input.event)
+						).toEqual([event])
+					})
+			)
 		for (const [scenario, reason] of [
 			['closed', 'the pull request closed after the command'],
 			['fork', 'the pull request comes from a fork'],
@@ -422,6 +626,7 @@ layer(FileSystemLayer, { excludeTestServices: true })(
 									MNG_REVIEW_TRIGGER: 'command',
 									MNG_REVIEW_TARGET_PR: '17',
 									MNG_REVIEW_TARGET_BASE: fixture.base,
+									MNG_REVIEW_TARGET_BASE_REF: 'main',
 									MNG_REVIEW_TARGET_HEAD: fixture.head,
 								})
 							)
@@ -793,6 +998,7 @@ layer(FileSystemLayer)('publish converse', test => {
 						runs: 4,
 						manualRuns: 2,
 						head: fixture.head,
+						base: 'main',
 						finished: true,
 					}
 					const body = `# MNG Review\n\n**Verdict: needs fixes** · risk normal (rules) · 1 open bug thread(s) · run 4 of 6\n\nKeep the model report and evidence.\n\n${toMarkerComment('summary', marker)}`
@@ -827,6 +1033,7 @@ layer(FileSystemLayer)('publish converse', test => {
 								MNG_REVIEW_TRIGGER: 'converse',
 								MNG_REVIEW_TARGET_PR: '17',
 								MNG_REVIEW_TARGET_BASE: fixture.base,
+								MNG_REVIEW_TARGET_BASE_REF: 'main',
 								MNG_REVIEW_TARGET_HEAD: fixture.head,
 							})
 						)

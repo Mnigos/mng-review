@@ -103,6 +103,11 @@ export function toStaleApprovalMessage(head: string): string {
 	return `This approval was for another commit than ${toCodeSpan(head)}, so it no longer stands.`
 }
 
+/** The reason an approval is dismissed with once the pull request is not into the default branch. */
+export function toOffDefaultMessage(): string {
+	return 'MNG Review approves only pull requests into the default branch, and this one is into another, so this approval no longer stands.'
+}
+
 /** The reason another owned identity's approval is dismissed with once the current identity's replaces it. */
 export function toReplacedApprovalMessage(head: string): string {
 	return `MNG Review's current identity reviewed ${toCodeSpan(head)}; its review replaces this approval.`

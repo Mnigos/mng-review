@@ -1,3 +1,4 @@
+import type { PullRequest } from '../../../platform/github-api.schema'
 import type { DismissalOutcome } from '../../publish/domain/publish.types'
 import type { ReviewDecision } from '../../publish/domain/review-event.helper'
 import type {
@@ -35,4 +36,14 @@ export const CLEARING = {
 /** True when a judgment writes anything: a raise, or a status that changed. */
 export function isDue(judgment: RaiseJudgment): boolean {
 	return judgment.status !== undefined || judgment.stale.length > 0
+}
+
+/** Whether a pull request read again still has the judged head and base branch. */
+export function isSamePull(
+	latest: Pick<PullRequest, 'head' | 'base'>,
+	judged: Pick<PullRequest, 'head' | 'base'>
+): boolean {
+	return (
+		latest.head.sha === judged.head.sha && latest.base.ref === judged.base.ref
+	)
 }

@@ -34,7 +34,12 @@ const SPEC_DEFAULTS = {
 	},
 	commands: DEFAULT_PRESET.commands,
 	disputes: { accept_intentional_up_to: 'medium', max_rounds: 1 },
-	verdict: { blocking_severity: 'medium', mode: 'approve', never_approve: [] },
+	verdict: {
+		blocking_severity: 'medium',
+		mode: 'approve',
+		never_approve: [],
+		status_branches: [],
+	},
 	models: {
 		router: { model: 'gpt-6-luna', effort: 'low' },
 		reviewer: [
@@ -93,6 +98,16 @@ layer(Layer.empty)('parseReviewConfig', test => {
 			})
 	)
 
+	test.effect('reads exact branch names in verdict.status_branches', () =>
+		Effect.gen(function* () {
+			expect(
+				(yield* parseReviewConfig(
+					'verdict:\n  status_branches: [develop, release/next]'
+				)).verdict.status_branches
+			).toEqual(['develop', 'release/next'])
+		})
+	)
+
 	test.effect(
 		'allocates every preset array and reviewer object independently for each parse',
 		() =>
@@ -108,6 +123,7 @@ layer(Layer.empty)('parseReviewConfig', test => {
 					DEFAULT_PRESET.skip.paths,
 					DEFAULT_PRESET.labels.always_review,
 					DEFAULT_PRESET.verdict.never_approve,
+					DEFAULT_PRESET.verdict.status_branches,
 					DEFAULT_PRESET.models.reviewer,
 				]
 				const firstArrays = [
@@ -119,6 +135,7 @@ layer(Layer.empty)('parseReviewConfig', test => {
 					first.skip.paths,
 					first.labels.always_review,
 					first.verdict.never_approve,
+					first.verdict.status_branches,
 					first.models.reviewer,
 				]
 				const secondArrays = [
@@ -130,6 +147,7 @@ layer(Layer.empty)('parseReviewConfig', test => {
 					second.skip.paths,
 					second.labels.always_review,
 					second.verdict.never_approve,
+					second.verdict.status_branches,
 					second.models.reviewer,
 				]
 				for (const [index, values] of firstArrays.entries()) {

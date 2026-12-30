@@ -2,10 +2,12 @@ import { layer } from '@effect/vitest'
 import { Effect, Layer, Redacted } from 'effect'
 import { GITHUB_ACTIONS_IDENTITY } from '../../../platform/bot-identity.helper'
 import { RECENT_COMMENTS } from '../../../platform/github-api.constants'
+import type { OpenPullRequest } from '../../../platform/github-api.schema'
 import { GitHubApiService } from '../../../platform/github-api.service'
 import { GitHubConfig } from '../../../platform/github.config'
 import { GitHubApiError } from '../../../platform/github.errors'
 import { provideListCompleteness } from '../../../platform/list-completeness.context'
+import { provideStatusBranches } from '../../../platform/status-branches.context'
 import { githubApiFake } from '../../../shared/mocks/github-api-fake.helper'
 import {
 	makeGitHubHttp,
@@ -47,6 +49,7 @@ import {
 	type CommitStatusText,
 	toCommitStatus,
 	INCOMPLETE_STATUS,
+	OTHER_BRANCH_STATUS,
 	toLoweredStatus,
 	UNFINISHED_NOTE,
 } from '../domain/status.helper'
@@ -1577,7 +1580,10 @@ function onListedHead(api: ApiFake, head = 'head'): ApiFake {
  * An open pull request on `head` whose own summary marks it finished, and its status: read `n` gives
  * `statuses[n - 1]`, then the last one, each entry under an id of its own as a new status would be.
  */
-function sweepSetup(statuses: readonly CommitStatusText[]) {
+function sweepSetup(
+	statuses: readonly CommitStatusText[],
+	baseBranch = 'main'
+) {
 	const api = onListedHead(githubApiFake(APP_IDENTITY))
 	const author = { __typename: 'Bot', login: APP_IDENTITY.login } as const
 	api.reviews.push(
@@ -1595,8 +1601,10 @@ function sweepSetup(statuses: readonly CommitStatusText[]) {
 			creator: null,
 		})
 	})
+	const pull = openPullRequest(17, 'head')
 	const status = githubStatusFake({
-		listOpenPullRequests: () => Effect.succeed([openPullRequest(17, 'head')]),
+		listOpenPullRequests: () =>
+			Effect.succeed([{ ...pull, base: { ...pull.base, ref: baseBranch } }]),
 		getStatus: getStatusSpy,
 	})
 	const request = summaryReview(SUMMARY_MARKER, {
@@ -1613,6 +1621,144 @@ function sweepSetup(statuses: readonly CommitStatusText[]) {
 	)
 	return { api, status, request, sweep }
 }
+
+layer(APP_MODE_OWNED)('StatusSweepService base eligibility', test => {
+	for (const [baseBranch, branches, lowers] of [
+		['main', [], false],
+		['lenient', [], true],
+		['lenient', ['lenient'], false],
+	] as const)
+		test.effect(
+			`a legacy marker on ${baseBranch} with allowed extras [${branches.join(', ')}] ${lowers ? 'lowers success to pending' : 'keeps success'}`,
+			() =>
+				Effect.gen(function* () {
+					const fixture = sweepSetup(
+						[toCommitStatus('ready', 0, true)],
+						baseBranch
+					)
+					expect(
+						yield* fixture.sweep.pipe(provideStatusBranches(branches))
+					).toEqual({
+						checked: 1,
+						updated: lowers ? 1 : 0,
+						failed: 0,
+					})
+					expect(fixture.status.statuses).toEqual(
+						lowers ? [{ sha: 'head', ...OTHER_BRANCH_STATUS }] : []
+					)
+				})
+		)
+})
+
+/** A green status shared by the listed pull requests at each head. */
+function sweepGreenPulls(pulls: readonly OpenPullRequest[]) {
+	const api = githubApiFake(APP_IDENTITY)
+	const status = newestStatus(toCommitStatus('ready', 0, true), pulls)
+	const sweep = StatusSweepService.use(service => service.sweep()).pipe(
+		Effect.provide(
+			StatusSweepServiceLive.pipe(
+				Layer.provide(Layer.merge(api.api, status.layer))
+			)
+		)
+	)
+	return { api, status, sweep }
+}
+
+layer(APP_MODE_OWNED)('StatusSweepService shared heads', test => {
+	const main = openPullRequest(17, 'head')
+	const release = openPullRequest(18, 'head', {
+		base: { ...main.base, ref: 'release' },
+	})
+	for (const pulls of [
+		[main, release],
+		[release, main],
+	] as const)
+		test.effect(
+			`a shared success stays green with ${pulls[0].base.ref} listed first`,
+			() =>
+				Effect.gen(function* () {
+					const { api, status, sweep } = sweepGreenPulls(pulls)
+					const reviewedMain = summaryReview({
+						...SUMMARY_MARKER,
+						head: main.head.sha,
+						base: main.base.ref,
+						finished: true,
+					})
+					api.reviewSnapshots.push(
+						...pulls.map(pull =>
+							pull.number === main.number ? [reviewedMain] : []
+						)
+					)
+					const swept = yield* sweep
+					expect(status.statuses).toEqual([])
+					expect(swept).toEqual({ checked: 2, updated: 0, failed: 0 })
+				})
+		)
+	test.effect(
+		'an unlisted release with its own head still lowers success',
+		() =>
+			Effect.gen(function* () {
+				const otherHead = {
+					...release,
+					head: { ...release.head, sha: 'other' },
+				}
+				const { status, sweep } = sweepGreenPulls([main, otherHead])
+				expect(yield* sweep).toEqual({ checked: 2, updated: 1, failed: 0 })
+				expect(status.statuses).toEqual([
+					{ sha: otherHead.head.sha, ...OTHER_BRANCH_STATUS },
+				])
+			})
+	)
+	for (const blocked of [main, release])
+		for (const [cause, expected] of [
+			['an open bug', toCommitStatus('needs fixes', 1, true)],
+			['an owner wait', toCommitStatus('needs owner', 0, true)],
+			['an unfinished run', toCommitStatus('incomplete', 0, false)],
+			['an incomplete read', INCOMPLETE_STATUS],
+		] as const)
+			test.effect(
+				`${cause} on ${blocked.base.ref} lowers the shared success`,
+				() =>
+					Effect.gen(function* () {
+						const pulls = [main, release]
+						const { api, status, sweep } = sweepGreenPulls(pulls)
+						const incomplete = cause === 'an incomplete read'
+						for (const pull of pulls) {
+							const blocks = pull.number === blocked.number
+							api.reviewSnapshots.push([
+								summaryReview({
+									...SUMMARY_MARKER,
+									head: pull.head.sha,
+									base: pull.base.ref,
+									finished: !(blocks && cause === 'an unfinished run'),
+									...(blocks && cause === 'an owner wait'
+										? { needsOwner: ['waiting'] }
+										: {}),
+								}),
+							])
+							api.threadSnapshots.push(
+								blocks && cause === 'an open bug' ? [reviewThread()] : []
+							)
+							api.nullNodes.queued.threads.push(blocks && incomplete ? 1 : 0)
+						}
+						expect(yield* sweep.pipe(provideListCompleteness(false))).toEqual({
+							checked: 2,
+							updated: 1,
+							failed: 0,
+							...(incomplete
+								? {
+										incomplete: [
+											{ pullNumber: blocked.number, lists: ['review threads'] },
+										],
+									}
+								: {}),
+						})
+						expect(status.statuses).toEqual([
+							{ sha: main.head.sha, ...expected },
+						])
+					})
+			)
+})
 
 layer(TOKEN_MODE_OWNED)('StatusSweepService unsettled bug threads', test => {
 	for (const [place, readFails] of [
@@ -1844,18 +1990,25 @@ layer(APP_MODE_OWNED)('StatusSweepService incomplete list reads', test => {
 	)
 })
 
-/** A status fake for pull request 17 whose head shows the newest status written, `first` before any. */
-function newestStatus(first: CommitStatusText) {
+/** A status fake whose listed heads show the newest status written, `first` before any. */
+function newestStatus(
+	first: CommitStatusText,
+	pulls: readonly OpenPullRequest[] = [openPullRequest(17, 'head')]
+) {
 	const status = githubStatusFake({
-		listOpenPullRequests: () => Effect.succeed([openPullRequest(17, 'head')]),
-		getStatus: () =>
-			Effect.succeed({
-				id: status.statuses.length,
+		listOpenPullRequests: () => Effect.succeed(pulls),
+		getStatus: sha => {
+			const latest = status.statuses.findLastIndex(
+				written => written.sha === sha
+			)
+			return Effect.succeed({
+				id: latest + 1,
 				...first,
-				...status.statuses.at(-1),
+				...status.statuses[latest],
 				context: 'MNG Review',
 				creator: null,
-			}),
+			})
+		},
 	})
 	return status
 }

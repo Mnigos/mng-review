@@ -11,7 +11,10 @@ import {
 	getListedWaiting,
 	toSummaryComments,
 } from '../../publish/domain/summary-comment.helper'
-import { isIncompleteMarker } from '../../publish/domain/summary-marker.helper'
+import {
+	isIncompleteMarker,
+	isOtherBase,
+} from '../../publish/domain/summary-marker.helper'
 import {
 	getPriorSummary,
 	toSummaryReviews,
@@ -29,6 +32,8 @@ export interface PullStateInput {
 	readonly pullNumber: number
 	/** The pull request's head, as the caller read it. */
 	readonly head: string
+	/** The base branch it is into; a marker of a review against another one never finished here. */
+	readonly baseBranch: string
 	/**
 	 * The reviews, read before anything here, so a change request posted after that read is never
 	 * among `stale`.
@@ -53,7 +58,9 @@ export interface PullStateInput {
  * the marker on the head, only those off the head with the marker on another. `bugs`, which sets
  * the status, counts the marker's bugs without a thread only on its own head
  * (`getUnthreadedBugs`). None is stale while a list read of the
- * run left a node out or the marker is one an incomplete write left (`isIncompleteMarker`).
+ * run left a node out, the marker is one an incomplete write left (`isIncompleteMarker`), or it does
+ * not name this base branch: such a review says nothing about what backs a request here. A review
+ * against another base never finished here, and whether one of an older marker did is unknown.
  */
 export class PullStateService extends Context.Service<
 	PullStateService,
@@ -73,12 +80,12 @@ export const PullStateServiceLive = Layer.effect(
 		const read = Effect.fn('PullStateService.read')(function* (
 			input: PullStateInput
 		) {
-			const { pullNumber, head, reviews, allow } = input
+			const { pullNumber, head, baseBranch, reviews, allow } = input
 			const { current, identities } = yield* OwnedIdentities
 			const comments = yield* api.listComments(pullNumber)
 			const raw = yield* api.listReviewThreads(pullNumber)
 			const threads = raw.flatMap(
-				thread => toBotThread(thread, identities) ?? []
+				thread => toBotThread(thread, identities, baseBranch) ?? []
 			)
 			// Reads only: a resolved bug with an unsettled answer counts open, read whole when unknown.
 			const openBugs = (yield* conversation.resolveUnsettled(
@@ -114,16 +121,28 @@ export const PullStateServiceLive = Layer.effect(
 			// head may never be reviewed, and only a later marker that no longer lists them clears them.
 			const backing = openBugs + (marker?.unthreadedBugs ?? 0) + uncleared
 			const unfinished = isIncompleteMarker(marker)
+			// Only a review known to be against this base says that nothing backs a request or that it
+			// finished; an older marker leaves the status as it is.
+			const here = marker?.base === baseBranch
+			const swept = getSweptFinished(summary, head)
+			const finished = swept === true && !here ? undefined : swept
 			return {
 				kind: 'read',
 				// A list read that left a node out may miss an open thread, so no request is stale.
-				stale: (yield* isReadIncomplete)
-					? []
-					: getUnbackedRequests(reviews, current, head, marker, backing === 0),
+				stale:
+					!here || (yield* isReadIncomplete)
+						? []
+						: getUnbackedRequests(
+								reviews,
+								current,
+								head,
+								marker,
+								backing === 0
+							),
 				bugs,
 				uncleared,
 				unfinished,
-				finished: !unfinished && getSweptFinished(summary, head),
+				finished: !unfinished && !isOtherBase(marker, baseBranch) && finished,
 			} satisfies PullState
 		})
 

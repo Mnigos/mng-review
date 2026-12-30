@@ -763,6 +763,7 @@ layer(TOKEN_MODE_OWNED)('Summary review status sweep', test => {
 						summaryReview(
 							{
 								...SUMMARY_MARKER,
+								base: 'main',
 								finished: true,
 								...(waiting ? { needsOwner: ['waiting'] } : {}),
 							},

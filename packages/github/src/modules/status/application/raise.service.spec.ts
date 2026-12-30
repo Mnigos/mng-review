@@ -9,6 +9,7 @@ import type { GitHubStatusService } from '../../../platform/github-status.servic
 import { GitHubReadConfigLive } from '../../../platform/github.config'
 import { GitHubApiError } from '../../../platform/github.errors'
 import { provideListCompleteness } from '../../../platform/list-completeness.context'
+import { provideStatusBranches } from '../../../platform/status-branches.context'
 import { githubApiFake } from '../../../shared/mocks/github-api-fake.helper'
 import {
 	githubStatusFake,
@@ -19,7 +20,7 @@ import {
 	APP_MODE_OWNED,
 	bug,
 	reviewThread,
-	SUMMARY_MARKER,
+	SUMMARY_MARKER as LEGACY_MARKER,
 	summaryReview,
 } from '../../../shared/mocks/publish-test.helper'
 import { pendingReviewThread } from '../../../shared/mocks/thread-reply-test.helper'
@@ -43,6 +44,7 @@ import {
 } from './status-sweep.service'
 
 /** The current identity as the fake lists its reviews. */
+const SUMMARY_MARKER = { ...LEGACY_MARKER, base: 'main' } as const
 const APP_AUTHOR = { __typename: 'Bot', login: APP_IDENTITY.login } as const
 /** The read token's settings the reply search reads the summaries with. */
 const READ_CONFIG = GitHubReadConfigLive.pipe(
@@ -101,7 +103,7 @@ function raiseSetup(
 		...api.command.pullRequest,
 		head: { ...api.command.pullRequest.head, sha: head },
 	}
-	const marker = { ...SUMMARY_MARKER, head }
+	const marker = { ...SUMMARY_MARKER, head, finished: true }
 	api.reviews.push(
 		summaryReview(
 			{ ...marker, finished: true },
@@ -300,6 +302,113 @@ layer(APP_MODE_OWNED)('RaiseService incomplete reads', test => {
 })
 
 layer(APP_MODE_OWNED)('RaiseService under the lock', test => {
+	for (const previous of [
+		{ state: 'pending', description: 'another pull request is pending' },
+		ONE_BUG,
+	] as const)
+		test.effect(
+			`another pull request's ${previous.state} on the shared head does not let main turn green without a summary`,
+			() =>
+				Effect.gen(function* () {
+					const main = openPullRequest(17, 'head')
+					const other = openPullRequest(18, 'head', {
+						base: { ...main.base, ref: 'lenient' },
+					})
+					const fixture = raiseSetup([main, other], 'head', previous)
+					fixture.api.reviews.splice(0)
+					const raised = yield* fixture.raise
+					expect(fixture.status.statuses).toEqual([])
+					expect(raised).toEqual({
+						outcome: 'not-due',
+						head: 'head',
+						dismissal: { dismissed: 0, failed: 0 },
+					})
+					expect((yield* fixture.findDue).pulls).not.toContain(main.number)
+					expect(fixture.dismissed()).toEqual([])
+				})
+		)
+	test.effect(
+		'a retarget after judgment leaves the status and the change request untouched',
+		() =>
+			Effect.gen(function* () {
+				const fixture = raiseSetup()
+				const { pullRequest } = fixture.api.command
+				const previous = {
+					...pullRequest,
+					base: { ...pullRequest.base, ref: 'lenient' },
+				}
+				fixture.api.pullRequestSnapshots.push(previous, pullRequest)
+				expect(
+					yield* fixture.raise.pipe(provideStatusBranches(['lenient']))
+				).toEqual({
+					outcome: 'moved',
+					head: 'head',
+					dismissal: { dismissed: 0, failed: 0 },
+				})
+				expect(fixture.status.statuses).toEqual([])
+				expect(fixture.dismissed()).toEqual([])
+			})
+	)
+	test.effect(
+		'a finished lenient marker on the head cannot raise a retargeted pull request on main',
+		() =>
+			Effect.gen(function* () {
+				const fixture = raiseSetup()
+				fixture.api.reviews.splice(
+					0,
+					fixture.api.reviews.length,
+					changeRequest({}, { ...ON_HEAD, base: 'lenient', finished: true })
+				)
+				const raised = yield* fixture.raise
+				expect(raised).toMatchObject({
+					outcome: 'updated',
+					dismissal: { dismissed: 0, failed: 0 },
+				})
+				expect(fixture.status.statuses).toEqual([
+					{ sha: 'head', ...toCommitStatus('incomplete', 0, false) },
+				])
+				expect(fixture.dismissed()).toEqual([])
+				expect(fixture.api.reviews[0]?.state).toBe('CHANGES_REQUESTED')
+			})
+	)
+	for (const [name, marker, outcome, status] of [
+		[
+			'a lenient marker on the current head',
+			{ ...ON_HEAD, base: 'lenient', finished: true },
+			'updated',
+			toCommitStatus('incomplete', 0, false),
+		],
+		[
+			'a legacy marker on an older head',
+			{ ...LEGACY_MARKER, head: 'older-head', finished: true },
+			'not-due',
+			undefined,
+		],
+	] as const)
+		test.effect(
+			`a previous identity with ${name} leaves ${status?.state ?? 'the status unchanged'} on main`,
+			() =>
+				Effect.gen(function* () {
+					const fixture = raiseSetup()
+					fixture.api.reviews.splice(
+						0,
+						fixture.api.reviews.length,
+						summaryReview(marker, {
+							author: { __typename: 'Bot', login: 'github-actions' },
+						})
+					)
+					expect(yield* fixture.raise).toEqual({
+						outcome,
+						head: 'head',
+						...(status ? { status } : {}),
+						dismissal: { dismissed: 0, failed: 0 },
+					})
+					expect(fixture.status.statuses).toEqual(
+						status ? [{ sha: 'head', ...status }] : []
+					)
+					expect(fixture.dismissed()).toEqual([])
+				})
+		)
 	test.effect('a bug reopened after find keeps the change request', () =>
 		Effect.gen(function* () {
 			const fixture = raiseSetup()

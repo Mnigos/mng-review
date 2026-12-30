@@ -15,15 +15,17 @@ export function getCommandStateMismatch(pr: PullRequest): string | undefined {
 
 /**
  * Why an authorized command no longer runs, read again in a later job: the pull request closed,
- * moved to another head, or now comes from a fork. `undefined` when it still matches what the
+ * moved to another head or base branch, or now comes from a fork. `undefined` when it still matches what the
  * authorize job checked.
  */
 export function getCommandMismatch(
 	pr: PullRequest,
-	target: Pick<CommandTarget, 'head'>
+	target: Pick<CommandTarget, 'head' | 'baseRef'>
 ): string | undefined {
 	if (pr.state === 'open' && pr.head.sha !== target.head)
 		return 'the pull request has a new head since the command; comment again to review it'
+	if (pr.state === 'open' && pr.base.ref !== target.baseRef)
+		return 'the pull request moved to another base branch since the command; comment again to review it'
 	return getCommandStateMismatch(pr)
 }
 

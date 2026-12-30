@@ -4,6 +4,7 @@ import {
 	type RaiseResult,
 	provideListCompleteness,
 	provideOwnedIdentities,
+	provideStatusBranches,
 	RaiseService,
 	toLogText,
 } from '@mng-review/github'
@@ -33,7 +34,7 @@ function toRaiseLine(pullNumber: number, result: RaiseResult): string {
 	if (result.outcome === 'not-due')
 		return `${at}: nothing to raise; something still blocks or nothing is left to raise`
 	if (result.outcome === 'moved')
-		return `${at}: the head moved before the writes, ${nothing}`
+		return `${at}: the head or the base branch moved before the writes, ${nothing}`
 	if (result.outcome === 'changed')
 		return `${at}: the status changed since the judgment, ${nothing}`
 	const status =
@@ -44,7 +45,7 @@ function toRaiseLine(pullNumber: number, result: RaiseResult): string {
 			: `status write refused (${result.statusError})`
 	// A head that moved before the dismissal says so even when the status write was all that landed.
 	if (result.movedBeforeDismissal)
-		return `${at}: ${status}, the head moved before the dismissal, so the change requests stay`
+		return `${at}: ${status}, the head or the base branch moved before the dismissal, so the change requests stay`
 	if (result.closedBeforeDismissal)
 		return `${at}: ${status}, the pull request closed before the dismissal, so the change requests stay`
 	// A refused dismissal is reported beside a blocking status write, which alone is `updated`.
@@ -87,6 +88,7 @@ export const runRaiseStep = Effect.gen(function* () {
 	).pipe(
 		provideOwnedIdentities(identity, rules.config.identity.previous),
 		provideListCompleteness(rules.config.risk.enabled),
+		provideStatusBranches(rules.config.verdict.status_branches),
 		Effect.catchTag('GitHubApiError', error => failRaise(error.message))
 	)
 	yield* finishRaise(toRaiseLine(pullNumber, result))

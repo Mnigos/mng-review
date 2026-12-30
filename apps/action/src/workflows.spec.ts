@@ -181,7 +181,7 @@ describe('app credentials stay in writing jobs', () => {
 		expect(checkout).toContain('persist-credentials: false')
 		expect(block).toContain('MNG_REVIEW_REPO_DIR:')
 	})
-	test('the publish action forwards app identity, redacted token and minted slug to the entry', () => {
+	test('the publish action forwards credentials, app identity and the default branch to the entry', () => {
 		const action = readWorkflow('actions/publish/action.yml')
 		expect(action).toContain('MNG_REVIEW_APP_SLUG: ${{ inputs.app-slug }}')
 		expect(action).toContain('MNG_REVIEW_APP_TOKEN: ${{ inputs.app-token }}')
@@ -189,6 +189,9 @@ describe('app credentials stay in writing jobs', () => {
 			'MNG_REVIEW_MINTED_APP_SLUG: ${{ inputs.app-token-slug }}'
 		)
 		expect(action).toContain('GITHUB_TOKEN: ${{ inputs.token }}')
+		expect(action).toContain(
+			'MNG_REVIEW_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}'
+		)
 	})
 })
 
@@ -279,6 +282,13 @@ describe('reusable workflow environments and engine actions', () => {
 			}
 		})
 	}
+	for (const workflow of ['review', 'review-publish'])
+		test(`${workflow} skips edits unless the pull request base changed`, () => {
+			const review = getJob(readWorkflow(`workflows/${workflow}.yml`), 'review')
+			expect(review).toMatch(
+				/^ {4}if:[\s\S]*?&&\s*\(github\.event\.action != 'edited' \|\| github\.event\.changes\.base\)/mu
+			)
+		})
 	test('setup-engine exports the directory containing the engine entry', () => {
 		const action = readWorkflow('actions/setup-engine/action.yml')
 		expect(action).toMatch(
@@ -303,6 +313,28 @@ describe('reusable workflow environments and engine actions', () => {
 		expect(action.indexOf('if: inputs.environment')).toBeLessThan(
 			action.indexOf('name: Review\n')
 		)
+	})
+	test('command reserve, review and publish forward the base branch from authorization', () => {
+		const command = readWorkflow('workflows/review-command.yml')
+		const publish = readWorkflow('actions/publish/action.yml')
+		const review = readWorkflow('actions/review/action.yml')
+		expect(getJob(command, 'authorize')).toContain(
+			'base_ref: ${{ steps.authorize.outputs.base_ref }}'
+		)
+		expect(getJob(command, 'reserve')).toContain(
+			'MNG_REVIEW_TARGET_BASE_REF: ${{ needs.authorize.outputs.base_ref }}'
+		)
+		for (const job of ['review', 'publish'])
+			expect(getJob(command, job)).toContain(
+				'target-base-ref: ${{ needs.authorize.outputs.base_ref }}'
+			)
+		const prepare = review
+			.split(/^ {4}- /mu)
+			.find(step => step.startsWith('name: Prepare\n'))
+		for (const step of [prepare, publish])
+			expect(step).toContain(
+				'MNG_REVIEW_TARGET_BASE_REF: ${{ inputs.target-base-ref }}'
+			)
 	})
 })
 

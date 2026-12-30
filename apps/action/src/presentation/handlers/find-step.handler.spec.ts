@@ -27,7 +27,7 @@ import {
 } from '../../../../../packages/github/src/shared/mocks/github-status-fake.helper'
 // oxlint-disable-next-line no-restricted-imports -- The regression reuses the GitHub package's fakes.
 import {
-	SUMMARY_MARKER,
+	SUMMARY_MARKER as LEGACY_MARKER,
 	summaryReview,
 } from '../../../../../packages/github/src/shared/mocks/publish-test.helper'
 import {
@@ -42,6 +42,8 @@ import {
 	RAISE_SCAN_LIMIT,
 	runFindStep,
 } from './find-step.handler'
+
+const SUMMARY_MARKER = { ...LEGACY_MARKER, base: 'main' } as const
 
 afterEach(() => {
 	cleanupRepos()
@@ -413,33 +415,35 @@ layer(FileSystemLayer)('find step raises', test => {
 				)
 				const listed = new Set<number>()
 				const ticks = Math.ceil(open.length / RAISE_SCAN_LIMIT)
-				for (let tick = 0; tick < ticks; tick += 1) {
-					// A fresh run of find each tick over the same pull requests, which no raise clears.
-					const fixture = stepFixture()
-					fixture.api.reviews.push(
-						summaryReview(
-							{ ...SUMMARY_MARKER, head: 'head', finished: true },
-							{ databaseId: 101 }
-						),
-						summaryReview(
-							{ ...SUMMARY_MARKER, head: 'head' },
-							{
-								databaseId: 102,
-								state: 'CHANGES_REQUESTED',
-								commit: { oid: 'head' },
-							}
-						)
+				const fixture = stepFixture()
+				fixture.api.reviews.push(
+					summaryReview(
+						{ ...SUMMARY_MARKER, head: 'head', finished: true },
+						{ databaseId: 101 }
+					),
+					summaryReview(
+						{ ...SUMMARY_MARKER, head: 'head' },
+						{
+							databaseId: 102,
+							state: 'CHANGES_REQUESTED',
+							commit: { oid: 'head' },
+						}
 					)
-					const status = githubStatusFake({
-						listOpenPullRequests: () => Effect.succeed(open),
-						getStatus: () =>
-							Effect.succeed({
-								id: 1,
-								...toCommitStatus('needs fixes', 1, true),
-								context: 'MNG Review',
-								creator: null,
-							}),
-					})
+				)
+				const status = githubStatusFake({
+					listOpenPullRequests: () => Effect.succeed(open),
+					getStatus: () =>
+						Effect.succeed({
+							id: 1,
+							...toCommitStatus('needs fixes', 1, true),
+							context: 'MNG Review',
+							creator: null,
+						}),
+				})
+				const fs = yield* FileSystem.FileSystem
+				for (let tick = 0; tick < ticks; tick += 1) {
+					// Each tick has a fresh output file and the same outstanding pull requests.
+					yield* fs.writeFileString(fixture.paths.output, '')
 					yield* runFindStep.pipe(
 						Effect.provide(fixture.rulesLayer),
 						Effect.provide(replyFind([], fixture.head, fixture.base)),
@@ -450,9 +454,7 @@ layer(FileSystemLayer)('find step raises', test => {
 						),
 						Effect.provide(Layer.fresh(TestConsole.layer))
 					)
-					const output = yield* (yield* FileSystem.FileSystem).readFileString(
-						fixture.paths.output
-					)
+					const output = yield* fs.readFileString(fixture.paths.output)
 					const raises: unknown = JSON.parse(
 						/^raises=(.*)$/mu.exec(output)?.[1] ?? '[]'
 					)

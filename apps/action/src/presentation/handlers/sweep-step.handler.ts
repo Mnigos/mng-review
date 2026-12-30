@@ -3,6 +3,7 @@ import {
 	GitHubConfig,
 	provideListCompleteness,
 	provideOwnedIdentities,
+	provideStatusBranches,
 	StatusSweepService,
 	toLogText,
 } from '@mng-review/github'
@@ -53,6 +54,7 @@ const sweepWithRules = Effect.gen(function* () {
 	).pipe(
 		provideOwnedIdentities(identity, rules.config.identity.previous),
 		provideListCompleteness(rules.config.risk.enabled),
+		provideStatusBranches(rules.config.verdict.status_branches),
 		Effect.map(formatSweepLine),
 		Effect.catchTag('GitHubApiError', error =>
 			Effect.succeed(`status sweep failed: ${error.message}`)

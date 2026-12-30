@@ -38,11 +38,8 @@ import {
 } from '../shared/mocks/outcome-file.helper'
 import { reviewReport, RULES } from '../shared/mocks/review-report.helper'
 import { RiskRunOffLayer } from '../shared/mocks/risk-run.helper'
-import {
-	PublishRunService,
-	PublishRunServiceLive,
-	type PublishContext,
-} from './publish-run.service'
+import { PublishRunService, PublishRunServiceLive } from './publish-run.service'
+import type { PublishContext } from './publish-run.types'
 import { RiskRunService, RiskRunServiceLive } from './risk-run.service'
 import { FORK_REASON } from './run-gate.helper'
 import type { PullRequestEvent } from './shadow-run.types'
@@ -57,6 +54,7 @@ const CONTEXT = {
 	engineCommit: 'engine',
 	pullNumber: EVENT.number,
 	head: EVENT.headSha,
+	baseBranch: 'main',
 	event: EVENT,
 } as const satisfies PublishContext
 const BINDING = {
@@ -229,6 +227,7 @@ layer(Layer.empty)('PublishRunService', test => {
 				report: placed,
 				rules: RULES,
 				head: EVENT.headSha,
+				baseBranch: CONTEXT.baseBranch,
 				engineCommit: CONTEXT.engineCommit,
 			})
 			expect(fixture.loadSpy).toHaveBeenCalledExactlyOnceWith(EVENT.baseSha)
@@ -236,6 +235,8 @@ layer(Layer.empty)('PublishRunService', test => {
 			expect(fixture.publishStatusSpy).not.toHaveBeenCalled()
 			expect(fixture.reportSpy).toHaveBeenCalledExactlyOnceWith({
 				head: EVENT.headSha,
+				pullNumber: CONTEXT.pullNumber,
+				baseBranch: CONTEXT.baseBranch,
 				report: placed,
 				verdict: PUBLISHED.verdict,
 				openBugs: PUBLISHED.openBugs,
@@ -434,6 +435,8 @@ layer(Layer.empty)('PublishRunService', test => {
 						expect(fixture.publishSpy).toHaveBeenCalledOnce()
 						expect(fixture.reportSpy).toHaveBeenCalledExactlyOnceWith({
 							head: EVENT.headSha,
+							pullNumber: CONTEXT.pullNumber,
+							baseBranch: CONTEXT.baseBranch,
 							report: {
 								...reviewed,
 								nits: reviewed.nits.map(nit => ({
@@ -494,11 +497,14 @@ layer(Layer.empty)('PublishRunService decoded outcomes', test => {
 					engineCommit: CONTEXT.engineCommit,
 					pullNumber: CONTEXT.pullNumber,
 					head: CONTEXT.head,
+					baseBranch: CONTEXT.baseBranch,
 					report: placed,
 					rules,
 				})
 				expect(fixture.reportSpy).toHaveBeenCalledExactlyOnceWith({
 					head: CONTEXT.head,
+					pullNumber: CONTEXT.pullNumber,
+					baseBranch: CONTEXT.baseBranch,
 					report: placed,
 					verdict: PUBLISHED.verdict,
 					openBugs: PUBLISHED.openBugs,
@@ -571,11 +577,14 @@ layer(Layer.empty)('PublishRunService decoded outcomes', test => {
 					engineCommit: CONTEXT.engineCommit,
 					pullNumber: CONTEXT.pullNumber,
 					head: CONTEXT.head,
+					baseBranch: CONTEXT.baseBranch,
 					report: placed,
 					rules,
 				})
 				expect(fixture.reportSpy).toHaveBeenCalledExactlyOnceWith({
 					head: CONTEXT.head,
+					pullNumber: CONTEXT.pullNumber,
+					baseBranch: CONTEXT.baseBranch,
 					report: placed,
 					verdict: PUBLISHED.verdict,
 					openBugs: PUBLISHED.openBugs,
@@ -620,6 +629,7 @@ layer(Layer.empty)('PublishRunService decoded outcomes', test => {
 					engineCommit: file.binding.engineCommit ?? undefined,
 					pullNumber: file.binding.pullNumber,
 					head: file.binding.headSha,
+					baseBranch: 'main',
 					event: EVENT,
 				}
 				expect(
@@ -638,6 +648,7 @@ layer(Layer.empty)('PublishRunService decoded outcomes', test => {
 					engineCommit: context.engineCommit,
 					pullNumber: context.pullNumber,
 					head: context.head,
+					baseBranch: context.baseBranch,
 					report: {
 						...boundReviewReport(),
 						nits: boundReviewReport().nits.map(nit => ({

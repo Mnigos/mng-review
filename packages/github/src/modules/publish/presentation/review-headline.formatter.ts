@@ -67,6 +67,8 @@ function toRestrictionTexts(evidence: ReviewedEvidence): readonly string[] {
 		evidence.authored &&
 			'the bot opened this pull request, and GitHub gives the author of a pull request no review state',
 		evidence.open === false && 'the pull request is a draft, closed or merged',
+		evidence.intoDefault === false &&
+			'the pull request is not into the default branch, and the bot approves only there',
 		evidence.approval === 'preview' &&
 			'approvals are turned off (`verdict.mode: preview`)',
 		evidence.approval === 'token' &&
@@ -111,7 +113,7 @@ function toReviewedReason(
 	if (evidence.verdict === 'needs fixes')
 		return `${evidence.openBugs} confirmed bug(s) at or above the severity floor are still open.`
 	if (off)
-		return 'the pull request moved to another commit, or could not be read again, while this run worked, so the earlier state stands.'
+		return 'the pull request moved to another commit or base branch, or could not be read again, while this run worked, so the earlier state stands.'
 	if (!evidence.onHead)
 		return 'replies were answered on a commit the last full review did not cover, so the earlier state stands.'
 	if (evidence.kind === 'reply')

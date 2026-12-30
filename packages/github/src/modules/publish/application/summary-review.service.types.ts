@@ -37,8 +37,8 @@ export interface WrittenSummary extends RenderedSummary {
 	/** Owned change requests and approvals this write dismissed as stale, and those it could not. */
 	readonly dismissal: DismissalOutcome
 	/**
-	 * The review the write left was dismissed after it: a push landed right after the write, so
-	 * `event` no longer stands; unset is `false`.
+	 * The review the write left was dismissed after it: a push or a new base branch landed right
+	 * after the write, so `event` no longer stands; unset is `false`.
 	 */
 	readonly outlived?: boolean
 }
@@ -56,7 +56,7 @@ export interface ManualRunInput extends PublishTarget {
  * Builds the summary over the one read just before the write; `undefined` when there is none.
  * `inline` is `false` when the review carries no inline comments, whose findings the body then
  * lists: GitHub refused them, or the run is incomplete. `moved` is true when the write's own read
- * of the pull request's head, right before the review, did not show the reviewed head (or
+ * of the pull request, right before the review, did not show the reviewed head and base branch (or
  * failed). `incomplete` is true when a list read of the run, the write's own included, left a
  * null node out, so the summary clears no wait. `counted` is the marker a run counts from
  * (`getPriorMarker`): `current`'s, or with no visible summary one that carries only the counts of
@@ -77,6 +77,12 @@ export interface SummaryDraft {
 	 * pull request's head again and judges approvals, change requests and edits against that.
 	 */
 	readonly head: string
+	/**
+	 * The base branch the run reviewed against; a pull request into another one by the write counts
+	 * as moved. Unset for a run that judged no change (replies, offline), whose later reads are then
+	 * compared with the base the write read first.
+	 */
+	readonly baseBranch?: string
 	readonly render: SummaryRender
 	readonly comments?: readonly InlineComment[]
 	/** The run posted threads of its own, inline or on a file, so the summary is a new review. */

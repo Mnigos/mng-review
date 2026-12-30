@@ -8,6 +8,7 @@ import {
 import { getIncompleteLists } from '../../../platform/list-completeness.context'
 import { OwnedIdentities } from '../../../platform/owned-identities.context'
 import {
+	isMoved,
 	type LatestHead,
 	toDecidedSummary,
 } from '../domain/review-event.helper'
@@ -17,6 +18,7 @@ import {
 	getPriorMarker,
 	getPriorSummary,
 	hasChangeRequest,
+	toWriteHeads,
 } from '../domain/summary-review.helper'
 import { toHeadedSummary } from '../presentation/review-headline.formatter'
 import { ReviewPostService, ReviewPostServiceLive } from './review-post.service'
@@ -43,7 +45,8 @@ export class ReviewWriteService extends Context.Service<
 		 * Edits the newest summary review when it can be edited (keeping its state), else posts one in
 		 * the state `toDecidedSummary` picks; the body's headline names the state it lands in. A run
 		 * whose list reads, this write's own included, left a node out never edits an approval: it
-		 * posts a `COMMENT` review, so the approval is no longer the newest. It attaches no inline
+		 * posts a `COMMENT` review, so the approval is no longer the newest; so does any run on a pull
+		 * request that is not into the default branch. An incomplete run attaches no inline
 		 * comment then, and its summary lists their findings and clears no wait. When `found` itself
 		 * left a node out, it edits no review at all: it posts one, so that one is the newest.
 		 */
@@ -54,8 +57,9 @@ export class ReviewWriteService extends Context.Service<
 			latest: LatestHead
 		) => Effect.Effect<WrittenReviewResult, SummaryWriteError, OwnedIdentities>
 		/**
-		 * The pull request's head, whether the token's identity opened it and whether it is open and
-		 * not a draft, read again; a failed read leaves the head and the state unknown, never a draft.
+		 * The pull request's head and base branch, whether that is the default branch, whether the
+		 * token's identity opened it and whether it is open and not a draft, read again; a failed read
+		 * leaves them unknown, never a draft.
 		 * It also names the lists a read of the run so far left a node out of (`getIncompleteLists`).
 		 */
 		readonly readHead: (
@@ -97,13 +101,14 @@ export const ReviewWriteServiceLive = Layer.effect(
 					draft.render(
 						prior,
 						inline && !incomplete,
-						latest.current !== draft.head,
+						isMoved(latest, draft.head, draft.baseBranch),
 						incomplete,
 						counted
 					),
 					changesRequested,
 					latest,
-					draft.head
+					draft.head,
+					draft.baseBranch
 				)
 			const fresh = draft.fresh === true || (draft.comments?.length ?? 0) > 0
 			const decided = decide(true)
@@ -112,12 +117,17 @@ export const ReviewWriteServiceLive = Layer.effect(
 			// The node the read left out may be a newer summary: an edit would leave that one newest.
 			const editable = found.incomplete
 				? undefined
-				: getEditableReview(found.reviews, decided.decision, fresh, {
-						head: draft.head,
-						current: latest.current,
-					})
-			// An incomplete run leaves no approval as the app's newest review: it posts a comment over it.
-			const keptApproval = incomplete && editable?.state === 'APPROVED'
+				: getEditableReview(
+						found.reviews,
+						decided.decision,
+						fresh,
+						toWriteHeads(draft.head, [latest], draft.baseBranch)
+					)
+			// An incomplete run, or any run off the default branch, leaves no approval as the app's
+			// newest review: it posts a comment over it.
+			const keptApproval =
+				(incomplete || latest.intoDefault === false) &&
+				editable?.state === 'APPROVED'
 			if (editable && !keptApproval) {
 				const edited = toHeadedSummary(
 					decided,
@@ -163,7 +173,13 @@ export const ReviewWriteServiceLive = Layer.effect(
 			return {
 				current: pr?.head.sha,
 				authored: pr?.user?.login.toLowerCase() === current.restLogin,
-				...(pr ? { open: pr.state === 'open' && pr.draft !== true } : {}),
+				...(pr
+					? {
+							open: pr.state === 'open' && pr.draft !== true,
+							base: pr.base.ref,
+							intoDefault: pr.base.ref === pr.base.repo.default_branch,
+						}
+					: {}),
 				...(lists.length > 0 ? { incomplete: lists } : {}),
 			} satisfies LatestHead
 		})

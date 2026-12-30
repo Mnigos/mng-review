@@ -40,6 +40,7 @@ layer(Layer.empty)('command runner configuration', test => {
 						).toEqual({
 							pullNumber: 17,
 							base: TARGET_ENV.MNG_REVIEW_TARGET_BASE,
+							baseRef: '',
 							head: TARGET_ENV.MNG_REVIEW_TARGET_HEAD,
 							depth: depth || undefined,
 							agent: agent?.trim() || undefined,

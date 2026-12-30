@@ -35,6 +35,8 @@ layer(FileSystemLayer)('reserve step', test => {
 		'draft',
 		'closed',
 		'moved',
+		'retargeted',
+		'missing base ref',
 		'fork',
 		'missing agent',
 		'skip label',
@@ -51,7 +53,11 @@ layer(FileSystemLayer)('reserve step', test => {
 						...pr,
 						draft: scenario === 'draft',
 						state: scenario === 'closed' ? 'closed' : 'open',
-						base: { ...pr.base, sha: fixture.base },
+						base: {
+							...pr.base,
+							sha: fixture.base,
+							ref: scenario === 'retargeted' ? 'develop' : 'main',
+						},
 						head: {
 							sha: scenario === 'moved' ? 'c'.repeat(40) : fixture.head,
 							repo: {
@@ -100,6 +106,9 @@ layer(FileSystemLayer)('reserve step', test => {
 								MNG_REVIEW_APP_SLUG: 'mng-review',
 								MNG_REVIEW_TARGET_PR: '17',
 								MNG_REVIEW_TARGET_BASE: fixture.base,
+								...(scenario === 'missing base ref'
+									? {}
+									: { MNG_REVIEW_TARGET_BASE_REF: 'main' }),
 								MNG_REVIEW_TARGET_HEAD: fixture.head,
 								...(scenario === 'missing agent'
 									? { MNG_REVIEW_COMMAND_AGENT: 'missing' }
@@ -124,11 +133,19 @@ layer(FileSystemLayer)('reserve step', test => {
 						expect(yield* fs.exists(fixture.paths.outcome)).toBe(false)
 						expect(yield* fs.exists(fixture.paths.prepared)).toBe(false)
 					} else expect(fixture.api.writes).toEqual([])
+					if (scenario === 'retargeted' || scenario === 'missing base ref') {
+						expect(yield* fs.readFileString(fixture.paths.summary)).toContain(
+							'the pull request moved to another base branch since the command'
+						)
+						expect(yield* fs.exists(fixture.paths.prepared)).toBe(false)
+					}
 					if (
 						[
 							'draft',
 							'closed',
 							'moved',
+							'retargeted',
+							'missing base ref',
 							'fork',
 							'missing agent',
 							'skip label',
@@ -261,6 +278,7 @@ layer(FileSystemLayer)('reserve step list completeness', test => {
 								MNG_REVIEW_APP_SLUG: 'mng-review',
 								MNG_REVIEW_TARGET_PR: '17',
 								MNG_REVIEW_TARGET_BASE: fixture.base,
+								MNG_REVIEW_TARGET_BASE_REF: 'main',
 								MNG_REVIEW_TARGET_HEAD: fixture.head,
 							})
 						)
@@ -295,6 +313,7 @@ layer(FileSystemLayer)('reserve step incomplete reads', test => {
 							MNG_REVIEW_APP_SLUG: 'mng-review',
 							MNG_REVIEW_TARGET_PR: '17',
 							MNG_REVIEW_TARGET_BASE: fixture.base,
+							MNG_REVIEW_TARGET_BASE_REF: 'main',
 							MNG_REVIEW_TARGET_HEAD: fixture.head,
 						})
 					)
@@ -347,6 +366,7 @@ layer(FileSystemLayer)('reserve step incomplete reads', test => {
 								MNG_REVIEW_APP_SLUG: 'mng-review',
 								MNG_REVIEW_TARGET_PR: '17',
 								MNG_REVIEW_TARGET_BASE: fixture.base,
+								MNG_REVIEW_TARGET_BASE_REF: 'main',
 								MNG_REVIEW_TARGET_HEAD: fixture.head,
 								...(agent === undefined
 									? {}

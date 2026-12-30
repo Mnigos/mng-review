@@ -6,6 +6,7 @@ import {
 	collectListed,
 	provideListCompleteness,
 } from '../../../platform/list-completeness.context'
+import { githubApiFake } from '../../../shared/mocks/github-api-fake.helper'
 import { githubStatusFake } from '../../../shared/mocks/github-status-fake.helper'
 import {
 	bug,
@@ -17,6 +18,7 @@ import { isFinished } from '../../publish/domain/bot-thread.helper'
 import {
 	toCommitStatus,
 	INCOMPLETE_STATUS,
+	OTHER_BRANCH_STATUS,
 	UNFINISHED_NOTE,
 } from '../domain/status.helper'
 import {
@@ -24,14 +26,79 @@ import {
 	StatusReportServiceLive,
 } from './status-report.service'
 
+const TARGET = { head: 'head', pullNumber: 17, baseBranch: 'main' } as const
+
+/** Records status writes and gives the writer the current pull request on main. */
+function statusReportFixture(
+	overrides?: Parameters<typeof githubStatusFake>[0]
+) {
+	const fake = githubStatusFake(overrides)
+	const api = githubApiFake()
+	return {
+		...fake,
+		api,
+		writer: StatusReportServiceLive.pipe(
+			Layer.provide(Layer.merge(fake.layer, api.api))
+		),
+	}
+}
+
 layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
+	test.effect(
+		'a failed pull request read changes a ready status to pending',
+		() =>
+			Effect.gen(function* () {
+				const fixture = statusReportFixture()
+				fixture.api.failures.getPullRequest.push(
+					new GitHubApiError({
+						operation: 'getPullRequest',
+						reason: 'Unavailable',
+					})
+				)
+				expect(
+					yield* StatusReportService.use(service =>
+						service.setVerdictStatus(TARGET, toCommitStatus('ready', 0, true))
+					).pipe(Effect.provide(fixture.writer))
+				).toEqual({ set: true })
+				expect(fixture.api.reads).toEqual(['getPullRequest:17'])
+				expect(fixture.statuses).toEqual([
+					{ sha: TARGET.head, ...OTHER_BRANCH_STATUS },
+				])
+			})
+	)
+	for (const next of [
+		toCommitStatus('needs fixes', 1, true),
+		toCommitStatus('incomplete', 0, false),
+	])
+		test.effect(
+			`a ${next.state} stays blocking on an unlisted branch without reading the pull request`,
+			() =>
+				Effect.gen(function* () {
+					const fixture = statusReportFixture()
+					const pr = fixture.api.command.pullRequest
+					fixture.api.command.pullRequest = {
+						...pr,
+						base: { ...pr.base, ref: 'lenient' },
+					}
+					expect(
+						yield* StatusReportService.use(service =>
+							service.setVerdictStatus(
+								{ ...TARGET, baseBranch: 'lenient' },
+								next
+							)
+						).pipe(Effect.provide(fixture.writer))
+					).toEqual({ set: true })
+					expect(fixture.api.reads).toEqual([])
+					expect(fixture.statuses).toEqual([{ sha: TARGET.head, ...next }])
+				})
+		)
 	for (const scenario of ['clean', 'bug', 'nit', 'failed', 'missing'] as const)
 		test.effect(
 			`${scenario} agent has a nonblocking check with the right conclusion`,
 			() =>
 				Effect.gen(function* () {
 					const fixture = report()
-					const fake = githubStatusFake()
+					const fake = statusReportFixture()
 					const reviewed: ReviewReport = {
 						...fixture,
 						bugs: scenario === 'bug' ? [bug()] : [],
@@ -54,17 +121,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 					expect(
 						yield* StatusReportService.use(service =>
 							service.report({
-								head: 'head',
+								...TARGET,
 								report: reviewed,
 								verdict: 'ready',
 								openBugs: 0,
 								finished: isFinished(reviewed),
 							})
-						).pipe(
-							Effect.provide(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-							)
-						)
+						).pipe(Effect.provide(fake.writer))
 					).toEqual({ checks: 1, status: true })
 					expect(fake.checks).toEqual([
 						expect.objectContaining({
@@ -98,7 +161,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 					reason: 'denied',
 					status: 403,
 				})
-				const fake = githubStatusFake({
+				const fake = statusReportFixture({
 					createCheckRun: input =>
 						input.name.endsWith('Reviewer')
 							? Effect.fail(failure)
@@ -123,17 +186,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 				expect(
 					yield* StatusReportService.use(service =>
 						service.report({
-							head: 'head',
+							...TARGET,
 							report: reviewed,
 							verdict: 'needs fixes',
 							openBugs: 3,
 							finished: isFinished(reviewed),
 						})
-					).pipe(
-						Effect.provide(
-							StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-						)
-					)
+					).pipe(Effect.provide(fake.writer))
 				).toEqual({ checks: 1, status: false })
 				expect(fake.checks.map(input => input.name)).toEqual([
 					'MNG Review - Main Reviewer',
@@ -154,7 +213,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 				const [run] = fixture.planReport.plan.runs
 				expect(run).toBeDefined()
 				if (!run) return
-				const fake = githubStatusFake()
+				const fake = statusReportFixture()
 				const reviewed = {
 					...fixture,
 					bugs: [],
@@ -175,17 +234,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService', test => {
 				}
 				yield* StatusReportService.use(service =>
 					service.report({
-						head: 'head',
+						...TARGET,
 						report: reviewed,
 						verdict: 'incomplete',
 						openBugs: 0,
 						finished: isFinished(reviewed),
 					})
-				).pipe(
-					Effect.provide(
-						StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-					)
-				)
+				).pipe(Effect.provide(fake.writer))
 				expect(fake.checks).toEqual([
 					expect.objectContaining({ conclusion: 'neutral' }),
 				])
@@ -200,7 +255,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 				`${stopped} with ${openBugs} open bugs keeps the unfinished note`,
 				() =>
 					Effect.gen(function* () {
-						const fake = githubStatusFake()
+						const fake = statusReportFixture()
 						const reviewed: ReviewReport = {
 							...report(),
 							bugs: [],
@@ -223,17 +278,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 						}
 						yield* StatusReportService.use(service =>
 							service.report({
-								head: 'head',
+								...TARGET,
 								report: reviewed,
 								verdict: openBugs ? 'needs fixes' : 'ready',
 								openBugs,
 								finished: isFinished(reviewed),
 							})
-						).pipe(
-							Effect.provide(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-							)
-						)
+						).pipe(Effect.provide(fake.writer))
 						expect(fake.statuses).toEqual([
 							{
 								sha: 'head',
@@ -250,7 +301,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 			`offline reports an error and returns write success=${!fail}`,
 			() =>
 				Effect.gen(function* () {
-					const fake = githubStatusFake({
+					const fake = statusReportFixture({
 						setStatus: () =>
 							fail
 								? Effect.fail(
@@ -264,11 +315,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 					expect(
 						yield* StatusReportService.use(service =>
 							service.reportOffline('head')
-						).pipe(
-							Effect.provide(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-							)
-						)
+						).pipe(Effect.provide(fake.writer))
 					).toBe(!fail)
 					expect(fake.statuses).toEqual([
 						{
@@ -285,7 +332,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 			`unfinished publishing reports an error and returns write success=${!fail}`,
 			() =>
 				Effect.gen(function* () {
-					const fake = githubStatusFake({
+					const fake = statusReportFixture({
 						setStatus: () =>
 							fail
 								? Effect.fail(
@@ -300,11 +347,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 					expect(
 						yield* StatusReportService.use(service =>
 							service.reportUnfinished('head')
-						).pipe(
-							Effect.provide(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-							)
-						)
+						).pipe(Effect.provide(fake.writer))
 					).toBe(!fail)
 					expect(fake.statuses).toEqual([
 						{
@@ -324,7 +367,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 		test.effect(`reviewer models ${statuses.join('/')} share one check`, () =>
 			Effect.gen(function* () {
 				const fixture = report()
-				const fake = githubStatusFake()
+				const fake = statusReportFixture()
 				const reviewed = {
 					...fixture,
 					bugs: [],
@@ -347,17 +390,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unfinished and offline', test => {
 				}
 				yield* StatusReportService.use(service =>
 					service.report({
-						head: 'head',
+						...TARGET,
 						report: reviewed,
 						verdict: 'ready',
 						openBugs: 0,
 						finished: isFinished(reviewed),
 					})
-				).pipe(
-					Effect.provide(
-						StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-					)
-				)
+				).pipe(Effect.provide(fake.writer))
 				expect(fake.checks).toEqual([
 					expect.objectContaining({
 						name: 'MNG Review - Main Reviewer',
@@ -377,7 +416,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService full review completion', test => {
 				`the status uses explicit finished=${finished} and ${openBugs} bugs independently of this report`,
 				() =>
 					Effect.gen(function* () {
-						const fake = githubStatusFake()
+						const fake = statusReportFixture()
 						const reviewed = {
 							...report(),
 							bugs: [],
@@ -385,17 +424,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService full review completion', test => {
 						}
 						yield* StatusReportService.use(service =>
 							service.report({
-								head: 'head',
+								...TARGET,
 								report: reviewed,
 								verdict: openBugs ? 'needs fixes' : 'ready',
 								openBugs,
 								finished,
 							})
-						).pipe(
-							Effect.provide(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-							)
-						)
+						).pipe(Effect.provide(fake.writer))
 						expect(fake.statuses).toEqual([
 							{
 								sha: 'head',
@@ -420,7 +455,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService held runs', test => {
 			`a run under the hold an incomplete write left with ${openBugs} bugs over a ${previous} writes ${written.length === 0 ? 'nothing' : written[0]}`,
 			() =>
 				Effect.gen(function* () {
-					const fake = githubStatusFake()
+					const fake = statusReportFixture()
 					fake.seeded.set('head', {
 						id: 1,
 						state: previous,
@@ -430,18 +465,14 @@ layer(TOKEN_MODE_OWNED)('StatusReportService held runs', test => {
 					})
 					yield* StatusReportService.use(service =>
 						service.report({
-							head: 'head',
+							...TARGET,
 							report: { ...report(), bugs: [] },
 							verdict: openBugs ? 'needs fixes' : 'ready',
 							openBugs,
 							finished: false,
 							held: true,
 						})
-					).pipe(
-						Effect.provide(
-							StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-						)
-					)
+					).pipe(Effect.provide(fake.writer))
 					expect(fake.statuses.map(status => status.state)).toEqual(written)
 				})
 		)
@@ -492,7 +523,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 			`a ready incomplete run ${name} and checks nothing as success`,
 			() =>
 				Effect.gen(function* () {
-					const fake = githubStatusFake({
+					const fake = statusReportFixture({
 						getStatus: () => Effect.succeed(previous),
 					})
 					expect(
@@ -500,7 +531,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 							Effect.andThen(
 								StatusReportService.use(service =>
 									service.report({
-										head: 'head',
+										...TARGET,
 										report: cleanReport(),
 										verdict: 'ready',
 										openBugs: 0,
@@ -508,9 +539,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 									})
 								)
 							),
-							Effect.provide(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-							),
+							Effect.provide(fake.writer),
 							provideListCompleteness(false)
 						)
 					).toEqual({ checks: 1, status: true })
@@ -526,12 +555,12 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 			`an incomplete ${verdict} run writes failure as a complete one does`,
 			() =>
 				Effect.gen(function* () {
-					const fake = githubStatusFake()
+					const fake = statusReportFixture()
 					yield* DROPPED_NODE.pipe(
 						Effect.andThen(
 							StatusReportService.use(service =>
 								service.report({
-									head: 'head',
+									...TARGET,
 									report: cleanReport(),
 									verdict,
 									openBugs: verdict === 'needs fixes' ? 1 : 0,
@@ -539,9 +568,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 								})
 							)
 						),
-						Effect.provide(
-							StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-						),
+						Effect.provide(fake.writer),
 						provideListCompleteness(false)
 					)
 					expect(fake.statuses).toEqual([
@@ -558,7 +585,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 		)
 	test.effect('an incomplete run whose status read fails writes nothing', () =>
 		Effect.gen(function* () {
-			const fake = githubStatusFake({
+			const fake = statusReportFixture({
 				getStatus: () =>
 					Effect.fail(
 						new GitHubApiError({ operation: 'getStatus', reason: 'Denied' })
@@ -569,7 +596,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 					Effect.andThen(
 						StatusReportService.use(service =>
 							service.report({
-								head: 'head',
+								...TARGET,
 								report: cleanReport(),
 								verdict: 'ready',
 								openBugs: 0,
@@ -577,9 +604,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 							})
 						)
 					),
-					Effect.provide(
-						StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-					),
+					Effect.provide(fake.writer),
 					provideListCompleteness(false)
 				)
 			).toEqual({ checks: 1, status: false, statusUnread: true })
@@ -590,7 +615,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 		'an incomplete needs fixes run whose status read fails still writes failure',
 		() =>
 			Effect.gen(function* () {
-				const fake = githubStatusFake({
+				const fake = statusReportFixture({
 					getStatus: () =>
 						Effect.fail(
 							new GitHubApiError({ operation: 'getStatus', reason: 'Denied' })
@@ -601,7 +626,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 						Effect.andThen(
 							StatusReportService.use(service =>
 								service.report({
-									head: 'head',
+									...TARGET,
 									report: cleanReport(),
 									verdict: 'needs fixes',
 									openBugs: 1,
@@ -609,9 +634,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 								})
 							)
 						),
-						Effect.provide(
-							StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-						),
+						Effect.provide(fake.writer),
 						provideListCompleteness(false)
 					)
 				).toEqual({ checks: 1, status: true })
@@ -622,19 +645,16 @@ layer(TOKEN_MODE_OWNED)('StatusReportService incomplete list reads', test => {
 	)
 	test.effect('a complete run reads no status and writes success', () =>
 		Effect.gen(function* () {
-			const fake = githubStatusFake()
+			const fake = statusReportFixture()
 			yield* StatusReportService.use(service =>
 				service.report({
-					head: 'head',
+					...TARGET,
 					report: cleanReport(),
 					verdict: 'ready',
 					openBugs: 0,
 					finished: true,
 				})
-			).pipe(
-				Effect.provide(StatusReportServiceLive.pipe(Layer.provide(fake.layer))),
-				provideListCompleteness(false)
-			)
+			).pipe(Effect.provide(fake.writer), provideListCompleteness(false))
 			expect(fake.heads).toEqual([])
 			expect(fake.statuses).toEqual([
 				{ sha: 'head', ...toCommitStatus('ready', 0, true) },
@@ -649,7 +669,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 		'an incomplete ready run whose status read fails says so in its result and warns in the log',
 		() =>
 			Effect.gen(function* () {
-				const fake = githubStatusFake({
+				const fake = statusReportFixture({
 					getStatus: () =>
 						Effect.fail(
 							new GitHubApiError({ operation: 'getStatus', reason: 'Denied' })
@@ -665,7 +685,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 						Effect.andThen(
 							StatusReportService.use(service =>
 								service.report({
-									head: 'head',
+									...TARGET,
 									report: cleanReport(),
 									verdict: 'ready',
 									openBugs: 0,
@@ -673,12 +693,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 								})
 							)
 						),
-						Effect.provide(
-							Layer.merge(
-								StatusReportServiceLive.pipe(Layer.provide(fake.layer)),
-								Logger.layer([collector])
-							)
-						),
+						Effect.provide(Layer.merge(fake.writer, Logger.layer([collector]))),
 						provideListCompleteness(false)
 					)
 				).toEqual({ checks: 1, status: false, statusUnread: true })
@@ -691,7 +706,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 		'an incomplete ready run whose status write fails is not an unread status',
 		() =>
 			Effect.gen(function* () {
-				const fake = githubStatusFake({
+				const fake = statusReportFixture({
 					setStatus: () =>
 						Effect.fail(
 							new GitHubApiError({ operation: 'setStatus', reason: 'Denied' })
@@ -702,7 +717,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 						Effect.andThen(
 							StatusReportService.use(service =>
 								service.report({
-									head: 'head',
+									...TARGET,
 									report: cleanReport(),
 									verdict: 'ready',
 									openBugs: 0,
@@ -710,9 +725,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 								})
 							)
 						),
-						Effect.provide(
-							StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-						),
+						Effect.provide(fake.writer),
 						provideListCompleteness(false)
 					)
 				).toEqual({ checks: 1, status: false })
@@ -730,7 +743,7 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 			`an unfinished standing from a marker an incomplete write left over ${name} writes ${written.length === 0 ? 'nothing' : written[0]}`,
 			() =>
 				Effect.gen(function* () {
-					const fake = githubStatusFake(
+					const fake = statusReportFixture(
 						previous === 'unread'
 							? {
 									getStatus: () =>
@@ -753,14 +766,10 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 						})
 					const set = yield* StatusReportService.use(service =>
 						service.setIncompleteMarkerStatus(
-							'head',
+							TARGET,
 							toCommitStatus('incomplete', 0, false)
 						)
-					).pipe(
-						Effect.provide(
-							StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-						)
-					)
+					).pipe(Effect.provide(fake.writer))
 					expect(fake.statuses.map(status => status.state)).toEqual(written)
 					// A status it cannot read may block, so it writes nothing over it.
 					if (previous === 'unread')
@@ -771,17 +780,13 @@ layer(TOKEN_MODE_OWNED)('StatusReportService unread statuses', test => {
 		'a blocking standing from a marker an incomplete write left writes its failure unread',
 		() =>
 			Effect.gen(function* () {
-				const fake = githubStatusFake()
+				const fake = statusReportFixture()
 				yield* StatusReportService.use(service =>
 					service.setIncompleteMarkerStatus(
-						'head',
+						TARGET,
 						toCommitStatus('needs fixes', 1, false)
 					)
-				).pipe(
-					Effect.provide(
-						StatusReportServiceLive.pipe(Layer.provide(fake.layer))
-					)
-				)
+				).pipe(Effect.provide(fake.writer))
 				expect(fake.heads).toEqual([])
 				expect(fake.statuses.map(status => status.state)).toEqual(['failure'])
 			})

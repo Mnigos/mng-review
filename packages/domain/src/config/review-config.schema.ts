@@ -201,6 +201,11 @@ export const reviewConfigSchema = Schema.Struct({
 		blocking_severity: severitySchema,
 		mode: Schema.Literals(VERDICT_MODES),
 		never_approve: nameListSchema,
+		/**
+		 * Branches besides the default one whose pull requests may turn the `MNG Review` status green,
+		 * by exact name; read from the default branch's rules only.
+		 */
+		status_branches: nameListSchema,
 	}),
 	models: Schema.Struct({
 		router: modelSettingSchema,

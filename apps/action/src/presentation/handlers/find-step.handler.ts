@@ -4,6 +4,7 @@ import {
 	type RaiseFindResult,
 	provideListCompleteness,
 	provideOwnedIdentities,
+	provideStatusBranches,
 	type ReplyCandidate,
 	type ReplyFindResult,
 	ReplyFindService,
@@ -222,6 +223,7 @@ export const runFindStep = Effect.gen(function* () {
 	).pipe(
 		provideOwnedIdentities(identity, rules.config.identity.previous),
 		provideListCompleteness(rules.config.risk.enabled),
+		provideStatusBranches(rules.config.verdict.status_branches),
 		Effect.map((listed): ListedRaises => listed),
 		Effect.catchTag('GitHubApiError', error => listNoRaise(error.message))
 	)

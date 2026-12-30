@@ -1,7 +1,7 @@
 # Reusable review workflow, publish mode: like review.yml, and it also comments on the pull request
 # as github-actions[bot], or as a GitHub App when app-slug and its two secrets are set: threads for
-# findings, a sticky summary, a check run per agent and the MNG Review commit status, never an
-# approval. The caller grants pull-requests, checks and statuses write. Two jobs: `review` holds
+# findings, a review that carries the verdict, a check run per agent and the MNG Review commit
+# status. Only the app approves, and only a covered pull request into the default branch. The caller grants pull-requests, checks and statuses write. Two jobs: `review` holds
 # the endpoint secrets and a read-only token and makes every model call; `publish` holds the write
 # token and the app key, downloads the outcome and posts it without a model call.
 # The review job shares its steps with review.yml in .github/actions/review.
@@ -75,10 +75,12 @@ jobs:
   review:
     name: MNG Review (review)
     # Only a pull request from this repository gets the job, its secrets and the tailnet; the entry
-    # skips forks and other events too.
+    # skips forks and other events too. An edit counts only when it moved the pull request to
+    # another base branch.
     if: >-
       (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ${{ inputs.runner }}
     # Names the environment for its secrets and branch rules only; no deployment is recorded.
     environment:

@@ -11,6 +11,8 @@ import { SummaryMarkerError } from './publish.errors'
 /** What one publish run tells the next summary marker. */
 export interface MarkerUpdate {
 	readonly head: string
+	/** The base branch the run reviewed against. */
+	readonly base?: string
 	/** Every finder answered. */
 	readonly finished: boolean
 	/** A planned run or unit failed or never reported (`hasFailedRuns`). */
@@ -62,8 +64,8 @@ export function toStoredWaits(
 	}
 }
 
-/** A run as the marker judges it: its head, and whether it stands for a full review. */
-export type MarkedRun = Pick<MarkerUpdate, 'head' | 'partial'>
+/** A run as the marker judges it: its head and base branch, and whether it stands for a full review. */
+export type MarkedRun = Pick<MarkerUpdate, 'head' | 'base' | 'partial'>
 
 /** True when the run replaces the last full review in the marker: a full run that finished. */
 function isReplacing(
@@ -73,11 +75,39 @@ function isReplacing(
 }
 
 /**
- * The summary marker after a run: one more run, and the head, finished flag and unthreaded bugs of
- * the last full review. A run that does not replace it (a partial run, or a full run that did not
- * finish) keeps the previous head; a partial run keeps the previous finished and failed flags as
+ * The base branch the next marker names: this run's when it replaces the last full review. Until a
+ * full run finished there is no head to name one for, so the last full run names it: without it,
+ * nothing could tell that a change request was made here.
+ */
+function getNextBase(
+	previous: SummaryMarker | undefined,
+	update: MarkerUpdate
+): string | undefined {
+	const unreviewed = previous?.head === undefined && !update.partial
+	return isReplacing(update) || unreviewed ? update.base : previous?.base
+}
+
+/**
+ * The bugs without a thread the next marker counts: this run's when it replaces the last full
+ * review, else the earlier ones, with this run's on the same head. With no head yet no full review
+ * can replace the count, so every run's bugs back its change request.
+ */
+function getNextBugs(
+	previous: SummaryMarker | undefined,
+	update: MarkerUpdate
+): number {
+	if (isReplacing(update)) return update.unthreadedBugs
+	const adds = previous?.head === undefined || previous.head === update.head
+	return (previous?.unthreadedBugs ?? 0) + (adds ? update.unthreadedBugs : 0)
+}
+
+/**
+ * The summary marker after a run: one more run, and the head, base branch, finished flag and
+ * unthreaded bugs of the last full review. A run that does not replace it (a partial run, or a full run that did not
+ * finish) keeps the previous head and base, or with no head yet names the base of a full run; a partial run keeps the previous finished and failed flags as
  * well, so it never stands for a full review. Such a run adds its own unthreaded bugs to those
- * already on the same head, so they keep blocking until the next full review replaces the count; a
+ * already on the same head, or to all of them while no full review finished, so they keep blocking
+ * until the next full review replaces the count; a
  * bug it found again is counted twice until then. The threads waiting for the owner lose those an owner cleared
  * and gain this run's, whatever the head. A marker an incomplete write left (`isIncompleteMarker`)
  * stays one until such a full run replaces it. Every other field of the previous marker, such as
@@ -89,7 +119,8 @@ export function toNextSummaryMarker(
 ): SummaryMarker {
 	const {
 		head: previousHead,
-		unthreadedBugs: previousBugs,
+		base: _base,
+		unthreadedBugs: _bugs,
 		needsOwner: previousWaiting,
 		failed: previousFailed,
 		...carried
@@ -106,10 +137,8 @@ export function toNextSummaryMarker(
 			? previousFailed
 			: update.finished && update.failed === true
 	const head = reviewed ? update.head : previousHead
-	const added = previousHead === update.head ? update.unthreadedBugs : 0
-	const unthreadedBugs = reviewed
-		? update.unthreadedBugs
-		: (previousBugs ?? 0) + added
+	const base = getNextBase(previous, update)
+	const unthreadedBugs = getNextBugs(previous, update)
 	return {
 		...carried,
 		v: MARKER_VERSION,
@@ -117,6 +146,7 @@ export function toNextSummaryMarker(
 		finished,
 		...(failed === true ? { failed } : {}),
 		...(head === undefined ? {} : { head }),
+		...(base === undefined ? {} : { base }),
 		...(unthreadedBugs > 0 ? { unthreadedBugs } : {}),
 		...(needsOwner.length > 0 ? { needsOwner } : {}),
 	}
@@ -268,6 +298,16 @@ export function getMarkerError(
 	return Schema.is(summaryMarkerSchema)(marker)
 		? undefined
 		: new SummaryMarkerError({ answers })
+}
+
+/** Whether a marker's review or answer was made against another base branch than `base`, both known. */
+export function isOtherBase(
+	marker: Pick<SummaryMarker, 'base'> | undefined,
+	base: string | undefined
+): boolean {
+	return (
+		base !== undefined && marker?.base !== undefined && marker.base !== base
+	)
 }
 
 /**

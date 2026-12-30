@@ -34,8 +34,8 @@ export interface CommandRun {
 }
 
 /**
- * A run as the marker judges it, whether its pull request moved to another head meanwhile (or
- * could not be read again), and whether the token's identity opened it.
+ * A run as the marker judges it, whether its pull request moved to another head or base branch
+ * meanwhile (or could not be read again), and whether the token's identity opened it.
  */
 export interface CheckedRun extends MarkedRun {
 	readonly moved: boolean
@@ -44,6 +44,11 @@ export interface CheckedRun extends MarkedRun {
 
 /** A reviewed run to publish on its pull request. */
 export interface PublishInput extends PublishTarget {
+	/**
+	 * The base branch the run reviewed against. A pull request that moved to another one meanwhile
+	 * makes the run partial, as a new head does: its rules and its diff came from the old base.
+	 */
+	readonly baseBranch: string
 	/**
 	 * Set for a run a command started, from the publish job's trusted context, never from the
 	 * outcome file; such a run reads the pull request's head again before it writes the summary.
@@ -93,7 +98,10 @@ export interface PublishResult {
 	readonly event: ReviewEvent
 	/** Stale owned change requests and approvals dismissed after the write, and those that failed. */
 	readonly dismissal: DismissalOutcome
-	/** The run's own review was dismissed after a push landed right after the write; unset is `false`. */
+	/**
+	 * The run's own review was dismissed: a push or a new base branch landed right after the write;
+	 * unset is `false`.
+	 */
 	readonly outlived?: boolean
 	readonly openBugs: number
 	readonly onLine: number

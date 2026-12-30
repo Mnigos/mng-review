@@ -16,6 +16,7 @@ import {
 export interface FailClosedInput {
 	readonly pullNumber: number
 	readonly head: string
+	readonly baseBranch: string
 	readonly openBugs: number
 	/** Threads the summary kept waiting before the run and would keep after it. */
 	readonly before: number
@@ -77,7 +78,7 @@ export const ReplyFailServiceLive = Layer.effect(
 			}
 			if (input.incomplete || (input.unfinished && waits === 0))
 				yield* statuses.setIncompleteMarkerStatus(
-					input.head,
+					input,
 					toCommitStatus(standing.verdict, standing.openBugs, standing.finished)
 				)
 			else if (waits > 0)

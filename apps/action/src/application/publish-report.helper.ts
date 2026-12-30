@@ -6,7 +6,8 @@ import type {
 	OutcomeReplies,
 } from '../infrastructure/outcome-file.schema'
 import type { RiskRunSettings } from '../infrastructure/risk-run.config'
-import type { PublishContext, PublishReport } from './publish-run.service'
+import type { PublishReport } from './publish-run.service'
+import type { PublishContext } from './publish-run.types'
 import type { RiskGate } from './risk-gate.helper'
 import type { RiskReport } from './risk-run.service'
 

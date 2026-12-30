@@ -1,13 +1,16 @@
 import { gateRun, type ReviewConfig } from '@mng-review/domain'
 import type { PriorRun, PullRequestEvent } from './shadow-run.types'
 
-/** Actions that start a run whatever the run count: a draft that became ready. */
-const EXEMPT_ACTIONS = ['ready_for_review'] as const
+/**
+ * Actions that start a run whatever the run count: a draft that became ready, and a new base
+ * branch, the only `edited` event the workflows let through.
+ */
+const EXEMPT_ACTIONS = ['ready_for_review', 'edited'] as const
 export const FORK_REASON = 'fork pull request; the workflow never reviews forks'
 
 /**
  * Why the run stops at `limits.max_runs_per_pr`, or `undefined` when it goes on: a manual trigger
- * and a pull request that just became ready for review are exempt.
+ * and a pull request that just became ready for review or moved to another base branch are exempt.
  */
 export function getRunLimitReason(
 	prior: PriorRun | undefined,

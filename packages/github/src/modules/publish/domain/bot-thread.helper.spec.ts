@@ -512,7 +512,15 @@ describe('full review completion', () => {
 		{ previous: { head: 'head', finished: false }, finished: false },
 		{ previous: { finished: true }, finished: false },
 		{ previous: { head: 'old-head', finished: true }, finished: false },
-		{ previous: { head: 'head', finished: true }, finished: true },
+		{ previous: { head: 'head', finished: true }, finished: false },
+		{
+			previous: { head: 'head', base: 'lenient', finished: true },
+			finished: false,
+		},
+		{
+			previous: { head: 'head', base: 'main', finished: true },
+			finished: true,
+		},
 	])(
 		'single-agent completion inherits $previous as $finished',
 		({ previous, finished }) => {
@@ -520,6 +528,7 @@ describe('full review completion', () => {
 				expect(
 					isFullReview({ ...report(), endpointError }, previous, {
 						head: 'head',
+						base: 'main',
 						partial: true,
 					})
 				).toBe(finished)

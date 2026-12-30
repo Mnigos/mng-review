@@ -49,7 +49,7 @@ for (const status of ['published', 'replied'] as const)
 		})
 
 for (const status of ['published', 'replied'] as const)
-	test(`${status} says when a push right after the write dismissed the run's own review`, () => {
+	test(`${status} says when a push or a new base branch right after the write dismissed the run's own review`, () => {
 		const standing = {
 			verdict: 'ready',
 			event: 'APPROVE',
@@ -83,6 +83,6 @@ for (const status of ['published', 'replied'] as const)
 						},
 					} as const satisfies PublishReport)
 		expect(formatPublishLogLine(report)).toContain(
-			'review APPROVE (dismissed: a push landed right after it),'
+			'review APPROVE (dismissed: a push or a new base branch landed right after it),'
 		)
 	})

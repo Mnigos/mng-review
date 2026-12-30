@@ -114,6 +114,7 @@ export const CommandAuthorizeServiceLive = Layer.effect(
 				status: 'authorized',
 				pullNumber: pr.number,
 				base: pr.base.sha,
+				baseRef: pr.base.ref,
 				head: pr.head.sha,
 				...command,
 			} satisfies AuthorizedCommand
