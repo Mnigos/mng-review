@@ -35,6 +35,7 @@ const AUTHORIZED = {
 	status: 'authorized',
 	pullNumber: 17,
 	base: 'a'.repeat(40),
+	baseRef: 'main',
 	head: 'b'.repeat(40),
 } as const satisfies CommandDecision
 const ENABLED = {

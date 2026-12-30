@@ -4,6 +4,7 @@ import { GITHUB_ACTIONS_IDENTITY } from '../../../platform/bot-identity.helper'
 import { REVIEW_STATE_BY_EVENT } from '../../../platform/github-review.service'
 import { GitHubApiError } from '../../../platform/github.errors'
 import { provideListCompleteness } from '../../../platform/list-completeness.context'
+import { provideStatusBranches } from '../../../platform/status-branches.context'
 import { cleanupRepos } from '../../../shared/mocks/git-test.helper'
 import { readThreadOverHttp } from '../../../shared/mocks/github-http.helper'
 import {
@@ -13,6 +14,7 @@ import {
 import { publishEventFixture } from '../../../shared/mocks/publish-event-test.helper'
 import {
 	APP_IDENTITY,
+	APP_MODE_IDENTITIES,
 	APP_MODE_OWNED,
 	appSummary,
 	TOKEN_MODE_OWNED,
@@ -32,6 +34,10 @@ import {
 	unsettledBugThread,
 } from '../../../shared/mocks/thread-reply-test.helper'
 import {
+	RaiseService,
+	RaiseServiceLive,
+} from '../../status/application/raise.service'
+import {
 	StatusReportService,
 	StatusReportServiceLive,
 } from '../../status/application/status-report.service'
@@ -43,7 +49,9 @@ import {
 	type CommitStatusText,
 	toCommitStatus,
 	INCOMPLETE_STATUS,
+	OTHER_BRANCH_STATUS,
 } from '../../status/domain/status.helper'
+import { toBotThread } from '../domain/bot-thread.helper'
 import {
 	parseReplyMarker,
 	parseSummaryMarker,
@@ -179,7 +187,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						'single-agent':
 							'this run reviewed with one agent only, so the earlier state stands.',
 						'moved-head':
-							'the pull request moved to another commit, or could not be read again',
+							'the pull request moved to another commit or base branch, or could not be read again',
 						unfinished: 'review run(s) failed or did not report.',
 						unverified: 'only findings that do not block remain (1: unverified',
 						nit: 'only findings that do not block remain (1: unverified',
@@ -343,7 +351,12 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						const fixture = publishEventFixture()
 						fixture.fake.reviews.push(
 							summaryReview(
-								{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+								{
+									...SUMMARY_MARKER,
+									head: fixture.head,
+									base: 'main',
+									finished: true,
+								},
 								{
 									state: 'CHANGES_REQUESTED',
 									author: { __typename: 'Bot', login: APP_IDENTITY.login },
@@ -356,6 +369,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 							yield* ReplyPublishService.use(service =>
 								service.publish({
 									pullNumber: 17,
+									baseBranch: fixture.input.baseBranch,
 									head: fixture.head,
 									engineCommit: 'engine',
 									rules: {
@@ -408,6 +422,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						summaryReview(
 							{
 								...SUMMARY_MARKER,
+								base: 'main',
 								head: fixture.head,
 								finished: true,
 								...(concern === 'owner' ? { needsOwner: ['thread'] } : {}),
@@ -430,6 +445,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -471,7 +487,12 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						const fixture = publishEventFixture()
 						fixture.fake.reviews.push(
 							summaryReview(
-								{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+								{
+									...SUMMARY_MARKER,
+									head: fixture.head,
+									base: 'main',
+									finished: true,
+								},
 								{
 									state: 'CHANGES_REQUESTED',
 									commit: { oid: fixture.head },
@@ -744,7 +765,12 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 					const fixture = publishEventFixture(GITHUB_ACTIONS_IDENTITY)
 					fixture.fake.reviews.push(
 						summaryReview(
-							{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+							{
+								...SUMMARY_MARKER,
+								head: fixture.head,
+								base: 'main',
+								finished: true,
+							},
 							{ state: 'CHANGES_REQUESTED' }
 						)
 					)
@@ -803,6 +829,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 							summaryReview(
 								{
 									...SUMMARY_MARKER,
+									base: 'main',
 									head:
 										condition === 'marker-other-head'
 											? 'previous-head'
@@ -843,6 +870,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 							yield* ReplyPublishService.use(service =>
 								service.publish({
 									pullNumber: 17,
+									baseBranch: fixture.input.baseBranch,
 									head: fixture.head,
 									engineCommit: 'engine',
 									rules: fixture.input.rules,
@@ -876,7 +904,12 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 					const fixture = publishEventFixture()
 					fixture.fake.reviews.push(
 						summaryReview(
-							{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+							{
+								...SUMMARY_MARKER,
+								head: fixture.head,
+								base: 'main',
+								finished: true,
+							},
 							{
 								state: 'CHANGES_REQUESTED',
 								commit: { oid: fixture.head },
@@ -895,6 +928,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -925,7 +959,7 @@ function ownReview(
 	overrides: Parameters<typeof summaryReview>[1] = {}
 ) {
 	return summaryReview(
-		{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+		{ ...SUMMARY_MARKER, head: fixture.head, base: 'main', finished: true },
 		{
 			commit: { oid: fixture.head },
 			author: { __typename: 'Bot', login: APP_IDENTITY.login },
@@ -933,6 +967,1204 @@ function ownReview(
 		}
 	)
 }
+
+/** Retargets the fixture without changing its head or the base commit. */
+function intoBranch(fixture: EventFixture, ref: string) {
+	const pr = fixture.fake.command.pullRequest
+	return { ...pr, base: { ...pr.base, ref } }
+}
+
+layer(APP_MODE_OWNED, { excludeTestServices: true })(
+	'change requests after unfinished reviews',
+	test => {
+		for (const [scenario, dismisses] of [
+			['the bug thread is resolved on the same base', true],
+			['the bug thread is resolved but the base moved', false],
+			['the bug thread remains open', false],
+			['the bug has no thread', false],
+		] as const)
+			test.effect(
+				`a raise after two unfinished runs ${dismisses ? 'lifts' : 'keeps'} the old change request when ${scenario}`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						const unfinished = {
+							...fixture.input.report,
+							endpointError: 'offline',
+						}
+						const open = scenario === 'the bug thread remains open'
+						const unthreaded = scenario === 'the bug has no thread'
+						if (unthreaded)
+							fixture.fake.failures.review.push(
+								new GitHubApiError({
+									operation: 'createReview',
+									reason: 'Inline comment refused',
+									status: 422,
+								})
+							)
+						expect(
+							yield* publishAndReport(fixture, {
+								...fixture.input,
+								report: { ...unfinished, bugs: [bug()] },
+							})
+						).toMatchObject({
+							event: 'REQUEST_CHANGES',
+							verdict: 'needs fixes',
+							finished: false,
+						})
+						expect(fixture.fake.reviews[0]).toMatchObject({
+							state: 'CHANGES_REQUESTED',
+							commit: { oid: fixture.head },
+						})
+						expect(fixture.fake.threads).toHaveLength(unthreaded ? 0 : 1)
+						if (!open && !unthreaded)
+							fixture.fake.threads.splice(
+								0,
+								fixture.fake.threads.length,
+								...fixture.fake.threads.map(thread => ({
+									...thread,
+									isResolved: true,
+								}))
+							)
+
+						fixture.repo.write('src/store.ts', 'guarded write\n')
+						const head = fixture.repo.commit()
+						fixture.fake.command.pullRequest = onCommit(fixture, head)
+						const next = {
+							...fixture.input,
+							head,
+							report: {
+								...fixture.input.report,
+								planReport: {
+									...fixture.input.report.planReport,
+									change: {
+										...fixture.input.report.planReport.change,
+										head: { ref: 'HEAD', commit: head },
+									},
+								},
+							},
+						}
+						const published = yield* publishAndReport(fixture, {
+							...next,
+							report: { ...next.report, endpointError: 'offline' },
+						})
+						const standing = open ? 'needs fixes' : 'incomplete'
+						const status = toCommitStatus(standing, open ? 1 : 0, false)
+						expect(published).toMatchObject({
+							verdict: standing,
+							finished: false,
+						})
+						expect(fixture.status.statuses.at(-1)).toEqual({
+							sha: head,
+							...status,
+						})
+						expect(fixture.fake.reviews[0]?.state).toBe('CHANGES_REQUESTED')
+						seedStatus(fixture, status, head)
+						if (scenario === 'the bug thread is resolved but the base moved')
+							fixture.fake.command.pullRequest = intoBranch(fixture, 'lenient')
+
+						expect(
+							yield* RaiseService.use(service => service.raise(17, [])).pipe(
+								Effect.provide(
+									RaiseServiceLive.pipe(
+										Layer.provide(
+											Layer.merge(fixture.fake.api, fixture.status.layer)
+										)
+									)
+								)
+							)
+						).toEqual({
+							outcome: dismisses ? 'raised' : 'not-due',
+							head,
+							dismissal: { dismissed: dismisses ? 1 : 0, failed: 0 },
+						})
+						expect(fixture.fake.reviews[0]?.state).toBe(
+							dismisses ? 'DISMISSED' : 'CHANGES_REQUESTED'
+						)
+						expect(
+							fixture.status.statuses.map(written => written.state)
+						).toEqual(['failure', status.state])
+						if (unthreaded) {
+							expect(newestMarker(fixture)).toEqual({
+								v: SUMMARY_MARKER.v,
+								runs: 2,
+								base: 'main',
+								finished: false,
+								unthreadedBugs: 1,
+							})
+							const { rules } = next
+							expect(
+								yield* publishAndReport(fixture, {
+									...next,
+									rules: {
+										...rules,
+										config: {
+											...rules.config,
+											verdict: { ...rules.config.verdict, mode: 'preview' },
+										},
+									},
+								})
+							).toMatchObject({
+								event: 'COMMENT',
+								verdict: 'ready',
+								finished: true,
+								dismissal: { dismissed: 1, failed: 0 },
+							})
+							expect(fixture.fake.reviews[0]?.state).toBe('DISMISSED')
+							expect(newestMarker(fixture)).toEqual({
+								v: SUMMARY_MARKER.v,
+								runs: 3,
+								head,
+								base: 'main',
+								finished: true,
+							})
+							expect(fixture.status.statuses.at(-1)).toEqual({
+								sha: head,
+								...toCommitStatus('ready', 0, true),
+							})
+						}
+					})
+			)
+		test.effect(
+			'unfinished reviews after retargeting carry the new base without a head',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					for (const [baseBranch, runs] of [
+						['lenient', 1],
+						['main', 2],
+					] as const) {
+						fixture.fake.command.pullRequest = intoBranch(fixture, baseBranch)
+						expect(
+							yield* publishAndReport(fixture, {
+								...fixture.input,
+								baseBranch,
+								report: { ...fixture.input.report, endpointError: 'offline' },
+							})
+						).toMatchObject({
+							event: 'COMMENT',
+							verdict: 'incomplete',
+							finished: false,
+						})
+						expect(newestMarker(fixture)).toEqual({
+							v: SUMMARY_MARKER.v,
+							runs,
+							base: baseBranch,
+							finished: false,
+						})
+					}
+					expect(fixture.status.statuses.map(written => written.state)).toEqual(
+						['error', 'error']
+					)
+				})
+		)
+	}
+)
+
+layer(APP_MODE_OWNED, { excludeTestServices: true })(
+	'approval on the default branch',
+	test => {
+		test.effect(
+			'a single-agent command cannot turn main green when the write cannot read the pull request and the marker is from lenient',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					const marker = {
+						...SUMMARY_MARKER,
+						head: fixture.head,
+						base: 'lenient',
+						finished: true,
+					}
+					fixture.fake.reviews.push(summaryReview(marker))
+					fixture.fake.failures.getPullRequest.push(
+						undefined,
+						new GitHubApiError({
+							operation: 'getPullRequest',
+							reason: 'Unavailable',
+						})
+					)
+					expect(
+						yield* publishAndReport(fixture, {
+							...fixture.input,
+							command: { agentOnly: true },
+						})
+					).toMatchObject({
+						event: 'COMMENT',
+						verdict: 'incomplete',
+						finished: false,
+					})
+					expect(fixture.status.statuses).toEqual([
+						{ sha: fixture.head, ...toCommitStatus('incomplete', 0, false) },
+					])
+					expect(
+						parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+					).toEqual({ ...marker, runs: 2 })
+				})
+		)
+		for (const partial of [false, true])
+			test.effect(
+				`a release marker on H2 cannot lift the H1 main change request after retargeting to main (partial=${partial})`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						const original = summaryReview(
+							{
+								...SUMMARY_MARKER,
+								head: fixture.base,
+								base: 'main',
+								finished: true,
+							},
+							{
+								state: 'CHANGES_REQUESTED',
+								author: { __typename: 'Bot', login: APP_IDENTITY.login },
+								commit: { oid: fixture.base },
+							}
+						)
+						const latest = {
+							...SUMMARY_MARKER,
+							head: fixture.head,
+							base: 'release',
+							finished: true,
+						}
+						fixture.fake.reviews.push(
+							original,
+							summaryReview(latest, {
+								id: 'release-review',
+								databaseId: 102,
+								author: { __typename: 'Bot', login: APP_IDENTITY.login },
+								commit: { oid: fixture.head },
+							})
+						)
+						if (partial) {
+							expect(
+								yield* publishAndReport(fixture, {
+									...fixture.input,
+									command: { agentOnly: true },
+								})
+							).toMatchObject({
+								event: 'COMMENT',
+								verdict: 'incomplete',
+							})
+							expect(
+								parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+							).toEqual({ ...latest, runs: 2 })
+						}
+						seedStatus(fixture, toCommitStatus('incomplete', 0, false))
+						expect(
+							yield* RaiseService.use(service => service.raise(17, [])).pipe(
+								Effect.provide(
+									RaiseServiceLive.pipe(
+										Layer.provide(
+											Layer.merge(fixture.fake.api, fixture.status.layer)
+										)
+									)
+								)
+							)
+						).toEqual({
+							outcome: 'not-due',
+							head: fixture.head,
+							dismissal: { dismissed: 0, failed: 0 },
+						})
+						expect(fixture.fake.reviews[0]?.state).toBe('CHANGES_REQUESTED')
+						expect(
+							fixture.fake.writes.filter(
+								write => write.method === 'dismissReview'
+							)
+						).toEqual([])
+						expect(fixture.status.statuses.map(status => status.state)).toEqual(
+							partial ? ['error'] : []
+						)
+					})
+			)
+		test.effect(
+			'a legacy finished marker keeps the status and the change request until a full main review',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					const marker = {
+						...SUMMARY_MARKER,
+						head: fixture.head,
+						finished: true,
+					}
+					const request = {
+						state: 'CHANGES_REQUESTED',
+						commit: { oid: fixture.head },
+					} as const
+					fixture.fake.reviews.push(
+						summaryReview(marker, request),
+						summaryReview(marker, {
+							...request,
+							id: 'current-request',
+							databaseId: 102,
+							author: { __typename: 'Bot', login: APP_IDENTITY.login },
+						})
+					)
+					seedStatus(fixture, toCommitStatus('needs fixes', 1, true))
+					const raise = RaiseService.use(service => service.raise(17, [])).pipe(
+						Effect.provide(
+							RaiseServiceLive.pipe(
+								Layer.provide(
+									Layer.merge(fixture.fake.api, fixture.status.layer)
+								)
+							)
+						)
+					)
+					expect(yield* raise).toEqual({
+						outcome: 'not-due',
+						head: fixture.head,
+						dismissal: { dismissed: 0, failed: 0 },
+					})
+					expect(fixture.status.statuses).toEqual([])
+					expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+						'CHANGES_REQUESTED',
+						'CHANGES_REQUESTED',
+					])
+					const status = githubStatusFake({
+						listOpenPullRequests: () =>
+							Effect.succeed([openPullRequest(17, fixture.head)]),
+					})
+					const green = {
+						id: 1,
+						...toCommitStatus('ready', 0, true),
+						context: 'MNG Review',
+						creator: null,
+					} as const
+					status.seeded.set(fixture.head, green)
+					expect(
+						yield* StatusSweepService.use(service => service.sweep([])).pipe(
+							Effect.provide(
+								StatusSweepServiceLive.pipe(
+									Layer.provide(Layer.merge(fixture.fake.api, status.layer))
+								)
+							)
+						)
+					).toEqual({ checked: 1, updated: 0, failed: 0 })
+					expect(status.statuses).toEqual([])
+					expect(yield* publishAndReport(fixture)).toMatchObject({
+						event: 'APPROVE',
+						verdict: 'ready',
+						dismissal: { dismissed: 1, failed: 0 },
+					})
+					expect(fixture.fake.reviews[0]?.state).toBe('DISMISSED')
+					expect(
+						parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+					).toMatchObject({ head: fixture.head, base: 'main', finished: true })
+					expect(fixture.status.statuses).toEqual([
+						{ sha: fixture.head, ...toCommitStatus('ready', 0, true) },
+					])
+				})
+		)
+		for (const source of ['accepted', 're-check'] as const)
+			test.effect(
+				`a closing ${source} reply on lenient leaves a main bug open across each reader`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						fixture.fake.command.pullRequest = intoBranch(fixture, 'lenient')
+						fixture.fake.reviews.push(
+							summaryReview(
+								{
+									...SUMMARY_MARKER,
+									head: fixture.head,
+									base: 'lenient',
+									finished: true,
+								},
+								{ author: { __typename: 'Bot', login: APP_IDENTITY.login } }
+							)
+						)
+						fixture.fake.threads.push(
+							source === 'accepted' ? pendingReviewThread() : reviewThread()
+						)
+						fixture.fake.failures.resolve.push(
+							new GitHubApiError({
+								operation: 'resolveThread',
+								reason: 'Forbidden',
+								status: 403,
+							})
+						)
+						if (source === 'accepted') {
+							expect(
+								yield* ReplyPublishService.use(service =>
+									service.publish({
+										pullNumber: fixture.input.pullNumber,
+										head: fixture.head,
+										baseBranch: 'lenient',
+										engineCommit: fixture.input.engineCommit,
+										rules: ACCEPTING_RULES,
+										replies: {
+											base: fixture.base,
+											tokens: {},
+											decisions: [
+												decidedReply({
+													...ACCEPTED_DECISION,
+													evidence: ['src/store.ts:12'],
+												}),
+											],
+										},
+									})
+								).pipe(Effect.provide(fixture.replyPublisher))
+							).toMatchObject({
+								answered: { accepted: 1 },
+								openBugs: 0,
+							})
+						} else {
+							expect(
+								yield* PublishService.use(service =>
+									service.publish({
+										...fixture.input,
+										baseBranch: 'lenient',
+										recheck: {
+											checked: 1,
+											tokens: {},
+											proposals: [
+												{
+													threadId: 'thread',
+													fingerprint: bug().fingerprint,
+													reason: 'The guard fixes it.',
+												},
+											],
+										},
+									})
+								).pipe(Effect.provide(fixture.publisher))
+							).toMatchObject({
+								rechecked: 1,
+								resolved: 1,
+								openBugs: 0,
+							})
+						}
+						const answer = fixture.fake.writes.find(
+							write => write.method === 'reply'
+						)
+						expect(answer && parseReplyMarker(answer.body)).toMatchObject({
+							action: source === 'accepted' ? 'accepted' : 'resolved',
+							base: 'lenient',
+						})
+						const [thread] = fixture.fake.threads
+						expect(thread?.isResolved).toBe(false)
+						expect(
+							thread && toBotThread(thread, APP_MODE_IDENTITIES, 'lenient')
+						).toMatchObject({
+							resolved: true,
+							closedByBot: true,
+						})
+						fixture.fake.command.pullRequest = intoBranch(fixture, 'main')
+						const swept = githubStatusFake({
+							listOpenPullRequests: () =>
+								Effect.succeed([openPullRequest(17, fixture.head)]),
+						})
+						swept.seeded.set(fixture.head, {
+							id: 1,
+							...toCommitStatus('ready', 0, true),
+							creator: null,
+							context: 'MNG Review',
+						})
+						expect(
+							yield* StatusSweepService.use(service => service.sweep([])).pipe(
+								Effect.provide(
+									StatusSweepServiceLive.pipe(
+										Layer.provide(Layer.merge(fixture.fake.api, swept.layer))
+									)
+								)
+							)
+						).toEqual({ checked: 1, updated: 1, failed: 0 })
+						expect(swept.statuses.map(status => status.state)).toEqual([
+							'failure',
+						])
+
+						seedStatus(fixture, {
+							state: 'pending',
+							description: 'waiting for review',
+						})
+						const raised = yield* RaiseService.use(service =>
+							service.raise(17, [])
+						).pipe(
+							Effect.provide(
+								RaiseServiceLive.pipe(
+									Layer.provide(
+										Layer.merge(fixture.fake.api, fixture.status.layer)
+									)
+								)
+							)
+						)
+						expect(raised).toMatchObject({
+							outcome: 'updated',
+							status: { state: 'failure' },
+						})
+						expect(yield* publishReplies(fixture)).toMatchObject({
+							openBugs: 1,
+							verdict: 'needs fixes',
+						})
+						expect(fixture.status.statuses.at(-1)?.state).toBe('failure')
+
+						fixture.fake.command.pullRequest = intoBranch(fixture, 'lenient')
+						expect(yield* publishReplies(fixture, 'lenient')).toMatchObject({
+							openBugs: 0,
+							verdict: 'ready',
+						})
+
+						fixture.fake.command.pullRequest = intoBranch(fixture, 'main')
+						expect(yield* publishAndReport(fixture)).toMatchObject({
+							event: 'REQUEST_CHANGES',
+							openBugs: 1,
+							verdict: 'needs fixes',
+						})
+						expect(fixture.status.statuses.at(-1)?.state).toBe('failure')
+						expect(
+							thread &&
+								toBotThread(
+									{ ...thread, isResolved: true },
+									APP_MODE_IDENTITIES,
+									'main'
+								)
+						).toMatchObject({ resolved: true, closedByBot: false })
+					})
+			)
+		for (const incomplete of [false, true])
+			test.effect(
+				`a run on another base leaves current-head approvals untouched with incomplete lists=${incomplete}`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						const marker = {
+							...SUMMARY_MARKER,
+							head: fixture.head,
+							base: 'main',
+							finished: true,
+						}
+						const prior = summaryReview(marker, {
+							state: 'APPROVED',
+							commit: { oid: fixture.head },
+						})
+						const current = summaryReview(marker, {
+							id: 'current-review',
+							databaseId: 102,
+							state: 'APPROVED',
+							author: { __typename: 'Bot', login: APP_IDENTITY.login },
+							commit: { oid: fixture.head },
+						})
+						fixture.fake.reviews.push(prior, current)
+						if (incomplete) {
+							fixture.fake.threads.push(reviewThread())
+							listNullNode(fixture, 'comments')
+						}
+						expect(
+							yield* PublishService.use(service =>
+								service.publish({ ...fixture.input, baseBranch: 'lenient' })
+							).pipe(
+								Effect.provide(fixture.publisher),
+								provideListCompleteness(false)
+							)
+						).toMatchObject({
+							event: 'COMMENT',
+							dismissal: { dismissed: 0, failed: 0 },
+							...(incomplete
+								? { verdict: 'needs fixes', incomplete: true }
+								: {}),
+						})
+						expect(fixture.fake.reviews.slice(0, 2)).toEqual([prior, current])
+						expect(
+							fixture.fake.writes.filter(
+								write =>
+									write.method === 'updateReview' ||
+									write.method === 'dismissReview'
+							)
+						).toEqual([])
+						expect(
+							fixture.fake.writes
+								.filter(write => write.method === 'review')
+								.map(write => write.input.event)
+						).toEqual(['COMMENT'])
+					})
+			)
+		for (const previousBase of ['main', 'lenient'] as const)
+			test.effect(
+				`a reply-only run on main clears a same-head change request only with a main marker (prior=${previousBase})`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						const currentBase = previousBase === 'main'
+						fixture.fake.reviews.push(
+							summaryReview(
+								{
+									...SUMMARY_MARKER,
+									head: fixture.head,
+									base: previousBase,
+									finished: true,
+								},
+								{ state: 'CHANGES_REQUESTED', commit: { oid: fixture.head } }
+							)
+						)
+						expect(yield* publishReplies(fixture)).toMatchObject({
+							verdict: currentBase ? 'ready' : 'incomplete',
+							event: 'COMMENT',
+							dismissal: { dismissed: currentBase ? 1 : 0, failed: 0 },
+						})
+						expect(fixture.fake.reviews[0]?.state).toBe(
+							currentBase ? 'DISMISSED' : 'CHANGES_REQUESTED'
+						)
+						expect(fixture.status.statuses).toEqual([
+							{
+								sha: fixture.head,
+								...toCommitStatus(
+									currentBase ? 'ready' : 'incomplete',
+									0,
+									currentBase
+								),
+							},
+						])
+					})
+			)
+		for (const [liveBase, dismissal] of [
+			['main', 0],
+			['lenient', 1],
+		] as const)
+			test.effect(
+				`a reply-only change request clears only if the base stays lenient (after write=${liveBase})`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						const reviewed = intoBranch(fixture, 'lenient')
+						fixture.fake.pullRequestSnapshots.push(reviewed, reviewed)
+						fixture.fake.command.pullRequest = intoBranch(fixture, liveBase)
+						fixture.fake.reviews.push(
+							summaryReview(
+								{
+									...SUMMARY_MARKER,
+									head: fixture.head,
+									base: 'lenient',
+									finished: true,
+								},
+								{ state: 'CHANGES_REQUESTED', commit: { oid: fixture.head } }
+							)
+						)
+						expect(
+							yield* publishReplies(fixture, 'lenient').pipe(
+								provideStatusBranches(['lenient'])
+							)
+						).toMatchObject({
+							verdict: 'ready',
+							event: 'COMMENT',
+							dismissal: { dismissed: dismissal, failed: 0 },
+						})
+						expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+							liveBase === 'lenient' ? 'DISMISSED' : 'CHANGES_REQUESTED',
+							'COMMENTED',
+						])
+						expect(fixture.status.statuses).toEqual([
+							{
+								sha: fixture.head,
+								...(liveBase === 'lenient'
+									? toCommitStatus('ready', 0, true)
+									: OTHER_BRANCH_STATUS),
+							},
+						])
+					})
+			)
+		test.effect(
+			'a single-agent run on main cannot inherit completion from a lenient marker on the same head',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.reviews.push(
+						summaryReview(
+							{
+								...SUMMARY_MARKER,
+								head: fixture.head,
+								base: 'lenient',
+								finished: true,
+							},
+							{
+								author: { __typename: 'Bot', login: APP_IDENTITY.login },
+								commit: { oid: fixture.head },
+							}
+						)
+					)
+					expect(
+						yield* publishAndReport(fixture, {
+							...fixture.input,
+							command: { agentOnly: true },
+						})
+					).toMatchObject({
+						event: 'COMMENT',
+						verdict: 'incomplete',
+						finished: false,
+					})
+					expect(fixture.status.statuses).toEqual([
+						{ sha: fixture.head, ...toCommitStatus('incomplete', 0, false) },
+					])
+					expect(
+						parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+					).toEqual({
+						v: SUMMARY_MARKER.v,
+						runs: 2,
+						finished: true,
+						head: fixture.head,
+						base: 'lenient',
+					})
+				})
+		)
+		test.effect(
+			'a covered ready run into develop comments and clears requests',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+					fixture.fake.reviews.push(
+						ownReview(fixture, { state: 'CHANGES_REQUESTED' })
+					)
+					expect(
+						yield* PublishService.use(service =>
+							service.publish({ ...fixture.input, baseBranch: 'develop' })
+						).pipe(Effect.provide(fixture.publisher))
+					).toMatchObject({
+						verdict: 'ready',
+						event: 'COMMENT',
+						finished: true,
+						dismissal: { dismissed: 1, failed: 0 },
+					})
+					const reviews = fixture.fake.writes.filter(
+						write => write.method === 'review'
+					)
+					expect(reviews.map(write => write.input.event)).toEqual(['COMMENT'])
+					expect(reviews[0]?.input.body.split('\n')[0]).toContain(
+						'the pull request is not into the default branch'
+					)
+					expect(fixture.fake.reviews[0]?.state).toBe('DISMISSED')
+				})
+		)
+		for (const [reviewed, live] of [
+			['develop', 'main'],
+			['main', 'develop'],
+		] as const)
+			for (const when of [
+				'before publishing',
+				'between the publish check and review write',
+			] as const)
+				test.effect(
+					`retargeting from ${reviewed} to ${live} ${when} keeps the change request`,
+					() =>
+						Effect.gen(function* () {
+							const fixture = publishEventFixture()
+							fixture.fake.command.pullRequest = intoBranch(fixture, live)
+							if (when === 'between the publish check and review write')
+								fixture.fake.pullRequestSnapshots.push(
+									intoBranch(fixture, reviewed)
+								)
+							const marker = {
+								...SUMMARY_MARKER,
+								head: 'older-head',
+								finished: false,
+							}
+							fixture.fake.reviews.push(
+								summaryReview(marker, {
+									state: 'CHANGES_REQUESTED',
+									isMinimized: true,
+									author: { __typename: 'Bot', login: APP_IDENTITY.login },
+									commit: { oid: 'older-head' },
+								})
+							)
+							expect(
+								yield* PublishService.use(service =>
+									service.publish({ ...fixture.input, baseBranch: reviewed })
+								).pipe(Effect.provide(fixture.publisher))
+							).toMatchObject({
+								event: 'COMMENT',
+								finished: false,
+								dismissal: { dismissed: 0, failed: 0 },
+							})
+							expect(fixture.fake.reviews[0]?.state).toBe('CHANGES_REQUESTED')
+							const reviews = fixture.fake.writes.filter(
+								write => write.method === 'review'
+							)
+							expect(reviews.map(write => write.input.event)).toEqual([
+								'COMMENT',
+							])
+							expect(
+								parseSummaryMarker(reviews[0]?.input.body ?? '')
+							).toMatchObject({
+								head: marker.head,
+								finished: false,
+								runs: 2,
+							})
+						})
+				)
+		test.effect(
+			'retargeting to develop just after the write withdraws its approval',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.pullRequestSnapshots.push(
+						intoBranch(fixture, 'main'),
+						intoBranch(fixture, 'main')
+					)
+					fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+					expect(
+						yield* PublishService.use(service =>
+							service.publish(fixture.input)
+						).pipe(Effect.provide(fixture.publisher))
+					).toMatchObject({
+						event: 'APPROVE',
+						outlived: true,
+						dismissal: { dismissed: 1, failed: 0 },
+					})
+					expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+						'DISMISSED',
+					])
+					expect(
+						fixture.fake.writes
+							.filter(write => write.method === 'dismissReview')
+							.map(write => write.body)
+					).toEqual([
+						'MNG Review approves only pull requests into the default branch, and this one is into another, so this approval no longer stands.',
+					])
+				})
+		)
+		test.effect(
+			'an approval followed by a retarget preserves the prior change request',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.reviews.push(
+						summaryReview(
+							{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+							{ state: 'CHANGES_REQUESTED', commit: { oid: fixture.head } }
+						)
+					)
+					fixture.fake.pullRequestSnapshots.push(
+						intoBranch(fixture, 'main'),
+						intoBranch(fixture, 'main')
+					)
+					fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+					expect(
+						yield* PublishService.use(service =>
+							service.publish(fixture.input)
+						).pipe(Effect.provide(fixture.publisher))
+					).toMatchObject({
+						event: 'APPROVE',
+						outlived: true,
+						dismissal: { dismissed: 1, failed: 0 },
+					})
+					expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+						'CHANGES_REQUESTED',
+						'DISMISSED',
+					])
+				})
+		)
+		test.effect(
+			'an approval on the same base clears the prior change request',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					const request = summaryReview(
+						{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+						{ state: 'CHANGES_REQUESTED', commit: { oid: fixture.head } }
+					)
+					fixture.fake.reviews.push(request)
+					expect(
+						yield* PublishService.use(service =>
+							service.publish(fixture.input)
+						).pipe(Effect.provide(fixture.publisher))
+					).toMatchObject({
+						event: 'APPROVE',
+						dismissal: { dismissed: 1, failed: 0 },
+					})
+					expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+						'DISMISSED',
+						'APPROVED',
+					])
+					expect(
+						fixture.fake.writes
+							.filter(write => write.method === 'dismissReview')
+							.map(write => write.id)
+					).toEqual([request.databaseId])
+				})
+		)
+		test.effect(
+			'an incomplete off-default review with a blocking bug dismisses the app approval once',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+					const approval = ownReview(fixture, { state: 'APPROVED' })
+					fixture.fake.reviews.push(approval)
+					fixture.fake.threads.push(reviewThread())
+					listNullNode(fixture, 'comments')
+					const published = yield* PublishService.use(service =>
+						service.publish({ ...fixture.input, baseBranch: 'develop' })
+					).pipe(
+						Effect.provide(fixture.publisher),
+						provideListCompleteness(false)
+					)
+					expect(published).toMatchObject({
+						verdict: 'needs fixes',
+						event: 'COMMENT',
+						incomplete: true,
+					})
+					expect(
+						fixture.fake.writes
+							.filter(write => write.method === 'dismissReview')
+							.map(write => write.id)
+					).toEqual([approval.databaseId])
+					expect(published.dismissal).toEqual({ dismissed: 1, failed: 0 })
+					expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+						'DISMISSED',
+						'COMMENTED',
+					])
+				})
+		)
+		test.effect(
+			'off-default publishing replaces the current approval and dismisses all owned approvals once',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+					for (const [databaseId, commit, author] of [
+						[
+							102,
+							'older-head',
+							{ __typename: 'Bot', login: APP_IDENTITY.login },
+						],
+						[
+							103,
+							fixture.head,
+							{ __typename: 'Bot', login: GITHUB_ACTIONS_IDENTITY.login },
+						],
+						[
+							104,
+							'older-head',
+							{ __typename: 'Bot', login: GITHUB_ACTIONS_IDENTITY.login },
+						],
+						[105, fixture.head, { __typename: 'User', login: 'contributor' }],
+						[106, 'older-head', { __typename: 'Bot', login: 'other' }],
+						[
+							101,
+							fixture.head,
+							{ __typename: 'Bot', login: APP_IDENTITY.login },
+						],
+					] as const)
+						fixture.fake.reviews.push(
+							ownReview(fixture, {
+								databaseId,
+								id: String(databaseId),
+								state: 'APPROVED',
+								commit: { oid: commit },
+								author,
+							})
+						)
+					expect(
+						yield* PublishService.use(service =>
+							service.publish({ ...fixture.input, baseBranch: 'develop' })
+						).pipe(Effect.provide(fixture.publisher))
+					).toMatchObject({
+						event: 'COMMENT',
+						dismissal: { dismissed: 4, failed: 0 },
+					})
+					expect(
+						fixture.fake.writes.filter(write => write.method === 'updateReview')
+					).toEqual([])
+					expect(
+						fixture.fake.writes
+							.filter(write => write.method === 'review')
+							.map(write => write.input.event)
+					).toEqual(['COMMENT'])
+					const dismissed = fixture.fake.writes.filter(
+						write => write.method === 'dismissReview'
+					)
+					expect(
+						dismissed.map(write => write.id).toSorted((a, b) => a - b)
+					).toEqual([101, 102, 103, 104])
+					for (const write of dismissed)
+						expect(write.body).toContain(
+							'approves only pull requests into the default branch'
+						)
+					expect(
+						fixture.fake.reviews
+							.filter(review => review.state === 'APPROVED')
+							.map(review => review.databaseId)
+					).toEqual([105, 106])
+				})
+		)
+		for (const readBeforeWrite of [true, false])
+			test.effect(
+				`failed post-write reads ${readBeforeWrite ? 'dismiss approvals after observing an off-default base' : 'leave approvals untouched without a successful read'}`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+						const approval = ownReview(fixture, {
+							state: 'APPROVED',
+							commit: { oid: 'older-head' },
+						})
+						fixture.fake.reviews.push(approval)
+						const unavailable = new GitHubApiError({
+							operation: 'getPullRequest',
+							reason: 'Unavailable',
+						})
+						const first = readBeforeWrite ? undefined : unavailable
+						fixture.fake.failures.getPullRequest.push(
+							first,
+							first,
+							unavailable,
+							unavailable
+						)
+						expect(
+							yield* PublishService.use(service =>
+								service.publish({ ...fixture.input, baseBranch: 'develop' })
+							).pipe(Effect.provide(fixture.publisher))
+						).toMatchObject({
+							event: 'COMMENT',
+							dismissal: { dismissed: readBeforeWrite ? 1 : 0, failed: 0 },
+						})
+						expect(
+							fixture.fake.writes
+								.filter(write => write.method === 'dismissReview')
+								.map(write => write.id)
+						).toEqual(readBeforeWrite ? [approval.databaseId] : [])
+						expect(fixture.fake.reviews[0]?.state).toBe(
+							readBeforeWrite ? 'DISMISSED' : 'APPROVED'
+						)
+					})
+			)
+		test.effect(
+			'a failed last read still withdraws an approval after an observed post-write retarget',
+			() =>
+				Effect.gen(function* () {
+					const fixture = publishEventFixture()
+					fixture.fake.reviews.push(
+						summaryReview(
+							{
+								...SUMMARY_MARKER,
+								head: fixture.head,
+								base: 'main',
+								finished: true,
+							},
+							{ state: 'CHANGES_REQUESTED', commit: { oid: fixture.head } }
+						)
+					)
+					fixture.fake.pullRequestSnapshots.push(
+						intoBranch(fixture, 'main'),
+						intoBranch(fixture, 'main'),
+						intoBranch(fixture, 'develop')
+					)
+					fixture.fake.failures.getPullRequest.push(
+						undefined,
+						undefined,
+						undefined,
+						new GitHubApiError({
+							operation: 'getPullRequest',
+							reason: 'Unavailable',
+						})
+					)
+					expect(
+						yield* PublishService.use(service =>
+							service.publish(fixture.input)
+						).pipe(Effect.provide(fixture.publisher))
+					).toMatchObject({
+						event: 'APPROVE',
+						outlived: true,
+						dismissal: { dismissed: 1, failed: 0 },
+					})
+					expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+						'CHANGES_REQUESTED',
+						'DISMISSED',
+					])
+				})
+		)
+		for (const run of [
+			'partial',
+			'unfinished',
+			'reply-only',
+			'offline',
+		] as const)
+			for (const previousBase of ['main', 'lenient'] as const)
+				test.effect(
+					`a ${run} run keeps the head and base from a ${previousBase} marker`,
+					() =>
+						Effect.gen(function* () {
+							const fixture = publishEventFixture()
+							const marker = {
+								...SUMMARY_MARKER,
+								head: fixture.base,
+								base: previousBase,
+								finished: true,
+							}
+							fixture.fake.reviews.push(
+								summaryReview(marker, {
+									author: { __typename: 'Bot', login: APP_IDENTITY.login },
+									commit: { oid: fixture.base },
+								})
+							)
+							if (run === 'reply-only') yield* publishReplies(fixture)
+							else if (run === 'offline')
+								yield* SummaryReviewService.use(service =>
+									service.publishStatus({
+										pullNumber: fixture.input.pullNumber,
+										head: fixture.head,
+										engineCommit: fixture.input.engineCommit,
+										status: 'offline',
+									})
+								).pipe(Effect.provide(fixture.summary))
+							else
+								yield* PublishService.use(service =>
+									service.publish({
+										...fixture.input,
+										...(run === 'partial'
+											? { command: { agentOnly: true } }
+											: {
+													report: {
+														...fixture.input.report,
+														endpointError: 'offline',
+													},
+												}),
+									})
+								).pipe(Effect.provide(fixture.publisher))
+							expect(
+								parseSummaryMarker(fixture.fake.reviews.at(-1)?.body ?? '')
+							).toEqual({
+								v: marker.v,
+								runs: run === 'partial' || run === 'unfinished' ? 2 : 1,
+								finished: run === 'partial' || run === 'reply-only',
+								head: marker.head,
+								base: marker.base,
+							})
+						})
+				)
+		for (const run of ['reply-only', 'offline'] as const)
+			test.effect(
+				`an off-default ${run} write dismisses an owned approval`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = publishEventFixture()
+						fixture.fake.command.pullRequest = intoBranch(fixture, 'develop')
+						fixture.fake.reviews.push(ownReview(fixture, { state: 'APPROVED' }))
+						const publish =
+							run === 'reply-only'
+								? publishReplies(fixture, 'develop')
+								: SummaryReviewService.use(service =>
+										service.publishStatus({
+											pullNumber: fixture.input.pullNumber,
+											head: fixture.head,
+											engineCommit: fixture.input.engineCommit,
+											status: 'offline',
+										})
+									).pipe(Effect.provide(fixture.summary))
+						expect(yield* publish).toMatchObject({
+							event: 'COMMENT',
+							dismissal: { dismissed: 1, failed: 0 },
+						})
+						expect(
+							fixture.fake.writes.filter(
+								write => write.method === 'updateReview'
+							)
+						).toEqual([])
+						expect(fixture.fake.reviews.map(review => review.state)).toEqual([
+							'DISMISSED',
+							'COMMENTED',
+						])
+					})
+			)
+	}
+)
 
 layer(APP_MODE_OWNED, { excludeTestServices: true })(
 	'review state against the current head',
@@ -1106,6 +2338,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -1158,6 +2391,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						summaryReview(
 							{
 								...SUMMARY_MARKER,
+								base: 'main',
 								head: fixture.head,
 								finished: true,
 								failed: true,
@@ -1173,6 +2407,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -1220,6 +2455,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -1240,6 +2476,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -1478,7 +2715,7 @@ function listNullNode(fixture: EventFixture, list: LenientList): () => void {
 /** The fixture's change request: the app's finished summary review on the head. */
 function changeRequest(fixture: EventFixture) {
 	return summaryReview(
-		{ ...SUMMARY_MARKER, head: fixture.head, finished: true },
+		{ ...SUMMARY_MARKER, head: fixture.head, base: 'main', finished: true },
 		{
 			state: 'CHANGES_REQUESTED',
 			commit: { oid: fixture.head },
@@ -1628,6 +2865,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -1680,6 +2918,8 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						yield* StatusReportService.use(service =>
 							service.report({
 								head: fixture.head,
+								pullNumber: fixture.input.pullNumber,
+								baseBranch: fixture.input.baseBranch,
 								report: fixture.input.report,
 								verdict: published.verdict,
 								openBugs: published.openBugs,
@@ -1691,7 +2931,9 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						Effect.provide(
 							Layer.merge(
 								fixture.publisher,
-								StatusReportServiceLive.pipe(Layer.provide(status.layer))
+								StatusReportServiceLive.pipe(
+									Layer.provide(Layer.merge(status.layer, fixture.fake.api))
+								)
 							)
 						),
 						provideListCompleteness(false)
@@ -1803,6 +3045,7 @@ function ownerWait(fixture: EventFixture) {
 		summaryReview(
 			{
 				...SUMMARY_MARKER,
+				base: 'main',
 				head: fixture.head,
 				finished: true,
 				needsOwner: ['thread'],
@@ -1875,14 +3118,22 @@ function publishAndReport(
 			service.publish(input)
 		)
 		yield* StatusReportService.use(service =>
-			service.report({ ...published, head: input.head, report: input.report })
+			service.report({
+				...published,
+				head: input.head,
+				pullNumber: input.pullNumber,
+				baseBranch: input.baseBranch,
+				report: input.report,
+			})
 		)
 		return published
 	}).pipe(
 		Effect.provide(
 			Layer.merge(
 				fixture.publisher,
-				StatusReportServiceLive.pipe(Layer.provide(fixture.status.layer))
+				StatusReportServiceLive.pipe(
+					Layer.provide(Layer.merge(fixture.status.layer, fixture.fake.api))
+				)
 			)
 		),
 		provideListCompleteness(false)
@@ -1890,10 +3141,14 @@ function publishAndReport(
 }
 
 /** The fixture's reply-only publish with no decision, with list completeness tracked. */
-function publishReplies(fixture: EventFixture) {
+function publishReplies(
+	fixture: EventFixture,
+	baseBranch: string = fixture.input.baseBranch
+) {
 	return ReplyPublishService.use(service =>
 		service.publish({
 			pullNumber: 17,
+			baseBranch,
 			head: fixture.head,
 			engineCommit: 'engine',
 			rules: fixture.input.rules,
@@ -1946,6 +3201,7 @@ layer(APP_MODE_OWNED, { excludeTestServices: true })(
 						const publishing = ReplyPublishService.use(service =>
 							service.publish({
 								pullNumber: 17,
+								baseBranch: fixture.input.baseBranch,
 								head: fixture.head,
 								engineCommit: 'engine',
 								rules: fixture.input.rules,
@@ -2566,8 +3822,12 @@ function newestMarker(fixture: EventFixture) {
 }
 
 /** The fixture head's `MNG Review` status as a run left it, which the sweep and later runs read. */
-function seedStatus(fixture: EventFixture, text: CommitStatusText) {
-	fixture.status.seeded.set(fixture.head, {
+function seedStatus(
+	fixture: EventFixture,
+	text: CommitStatusText,
+	head = fixture.head
+) {
+	fixture.status.seeded.set(head, {
 		id: 1,
 		...text,
 		context: 'MNG Review',

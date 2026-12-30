@@ -269,12 +269,12 @@ function toAnswerText(answered: PublishResult['answered']): string {
 	return entries.map(([action, count]) => `${action} ${count}`).join(', ')
 }
 
-/** The state the run's review was written in, and whether a push right after the write dismissed it. */
+/** The state the run's review was written in, and whether a push or a new base branch right after the write dismissed it. */
 function toReviewText(
 	result: Pick<PublishResult, 'event' | 'outlived'>
 ): string {
 	return result.outlived === true
-		? `${result.event} (dismissed: a push landed right after it)`
+		? `${result.event} (dismissed: a push or a new base branch landed right after it)`
 		: result.event
 }
 

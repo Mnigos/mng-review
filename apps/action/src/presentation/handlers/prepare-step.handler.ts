@@ -92,6 +92,7 @@ export const runPrepareStep = Effect.gen(function* () {
 					? {
 							runs: marker.runs,
 							...(marker.head === undefined ? {} : { head: marker.head }),
+							...(marker.base === undefined ? {} : { base: marker.base }),
 							...(marker.needsOwner ? { waiting: marker.needsOwner } : {}),
 						}
 					: undefined

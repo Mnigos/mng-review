@@ -28,7 +28,7 @@ export interface ReviewedEvidence {
 	readonly verdict: Verdict
 	/** Open bug threads and bugs without a thread, for the body's reason. */
 	readonly openBugs: number
-	/** The pull request's head, read again before the event is picked, is the reviewed one. */
+	/** The pull request's head and base branch, read again before the event is picked, are the reviewed ones. */
 	readonly onHead: boolean
 	/** Every planned agent could run: not a command that named one agent. */
 	readonly full: boolean
@@ -47,6 +47,12 @@ export interface ReviewedEvidence {
 	readonly authored: boolean
 	/** `false` when the write's head read found the pull request a draft, closed or merged. */
 	readonly open?: boolean
+	/**
+	 * `false` when the write's read found the pull request into another branch than the default one.
+	 * The rules and the diff come from the base, so a branch with lenient rules, or one that already
+	 * holds the change, could earn an approval that would survive a move to the default branch.
+	 */
+	readonly intoDefault?: boolean
 	/** The write's last read of the pull request failed, so its head is unknown and the state stands. */
 	readonly headUnknown?: boolean
 	/** The lists a read of the run left a null node out of, so the state stands (`getIncompleteLists`). */
@@ -133,7 +139,10 @@ function toDecision(input: ReviewEventInput): ReviewDecision {
 			: toKept(false)
 	if (!input.full || input.verdict !== 'ready' || input.failed)
 		return toKept(false)
-	const approves = input.gap === undefined && input.approval === 'allowed'
+	const approves =
+		input.gap === undefined &&
+		input.approval === 'allowed' &&
+		input.intoDefault !== false
 	// A draft, closed or merged pull request gets no approval, and the run has no evidence for another state.
 	if (approves && input.open === false) return toKept(false)
 	return { event: approves ? 'APPROVE' : 'COMMENT', keep: false, clears: true }
@@ -144,8 +153,9 @@ function toDecision(input: ReviewEventInput): ReviewDecision {
  * A review or a reply-only run on the current head (a reply-only run also on the summary's head)
  * that leaves a confirmed bug or a thread waiting for the owner requests changes. A full run that
  * finished `ready` on the current head with no failed run approves when it covered the change,
- * approving is allowed and the pull request is open and not a draft (else it keeps the state when
- * only that stops it), else comments, and either clears the owned change requests. A reply-only
+ * approving is allowed, the pull request is into the default branch, and it is open and not a draft
+ * (else it keeps the state when only that stops it), else comments, and either clears the owned
+ * change requests. A reply-only
  * run never approves: `ready` on the summary's head after a last full review with no failed run
  * comments and clears. Every other run keeps the state and posts `COMMENT`: a run whose head is not
  * the current one or could not be read, a single-agent, unfinished or failed run that found nothing
@@ -178,18 +188,35 @@ export interface LatestHead {
 	readonly authored: boolean
 	/** `false` when the pull request is a draft, closed or merged; unset when the read failed. */
 	readonly open?: boolean
+	/** The base branch, and whether it is the repository's default one; unset when the read failed. */
+	readonly base?: string
+	readonly intoDefault?: boolean
 	/** The lists a read of the run, the write's own included, left a null node out of; unset for none. */
 	readonly incomplete?: readonly LenientList[]
 }
 
-/** The evidence as the latest reads leave it: off the head, authored, or incomplete. */
+/**
+ * Whether the pull request is no longer what the run reviewed: another head, another base branch
+ * when the run names the one it reviewed against, or a failed read.
+ */
+export function isMoved(
+	latest: Pick<LatestHead, 'current' | 'base'>,
+	head: string,
+	baseBranch: string | undefined
+): boolean {
+	if (latest.current !== head) return true
+	return baseBranch !== undefined && latest.base !== baseBranch
+}
+
+/** The evidence as the latest reads leave it: moved, off the default branch, authored, or incomplete. */
 function toLatestEvidence(
 	evidence: ReviewEvidence,
 	latest: LatestHead,
-	head: string
+	head: string,
+	baseBranch: string | undefined
 ): ReviewEvidence {
 	const authored = evidence.authored || latest.authored
-	const onCurrent = latest.current === head
+	const onCurrent = !isMoved(latest, head, baseBranch)
 	if (evidence.kind === 'offline') return { ...evidence, authored }
 	const unknown = {
 		...(latest.current === undefined ? { headUnknown: true } : {}),
@@ -202,6 +229,7 @@ function toLatestEvidence(
 			authored,
 			onHead: evidence.onHead && onCurrent,
 			open: evidence.open !== false && latest.open !== false,
+			intoDefault: latest.intoDefault !== false,
 		}
 	return {
 		...evidence,
@@ -214,18 +242,21 @@ function toLatestEvidence(
 
 /**
  * The render with the state its evidence gets, once the latest read of the pull request checked
- * that `head`, the reviewed one, is still its head; a render without evidence judged nothing.
+ * that `head`, the reviewed one, is still its head and `baseBranch`, when the run names one, still
+ * its base; a render without evidence judged nothing.
  */
 export function toDecidedSummary(
 	rendered: RenderedSummary,
 	changesRequested: boolean,
 	latest: LatestHead,
-	head: string
+	head: string,
+	baseBranch?: string
 ): DecidedSummary {
 	const evidence = toLatestEvidence(
 		rendered.evidence ?? { kind: 'offline', authored: false },
 		latest,
-		head
+		head,
+		baseBranch
 	)
 	return {
 		rendered: { ...rendered, evidence },

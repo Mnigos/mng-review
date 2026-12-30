@@ -52,7 +52,11 @@ export const ShadowRunServiceLive = Layer.effect(
 				headRef: event.headSha,
 				pr: event.pr,
 				...(options.onlyAgent ? { onlyAgent: options.onlyAgent } : {}),
-				...(prior?.head && event.pr.trigger === 'auto'
+				// Another base brings other rules and another diff, so nothing counts as reviewed there.
+				...(prior?.head &&
+				prior.base !== undefined &&
+				prior.base === event.pr.target &&
+				event.pr.trigger === 'auto'
 					? { since: prior.head }
 					: {}),
 			})

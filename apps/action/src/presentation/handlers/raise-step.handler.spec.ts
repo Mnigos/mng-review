@@ -67,7 +67,7 @@ layer(FileSystemLayer)('raise step', test => {
 		],
 		[
 			'moved',
-			'raise on #17: the head moved before the writes, so nothing was raised',
+			'raise on #17: the head or the base branch moved before the writes, so nothing was raised',
 		],
 		[
 			'changed',
@@ -200,7 +200,7 @@ layer(FileSystemLayer)('raise step', test => {
 					})
 				)
 				expect(yield* TestConsole.logLines).toEqual([
-					'mng-review: raise on #17: error written, the head moved before the dismissal, so the change requests stay',
+					'mng-review: raise on #17: error written, the head or the base branch moved before the dismissal, so the change requests stay',
 				])
 			}).pipe(Effect.provide(Layer.fresh(TestConsole.layer)))
 	)
@@ -238,7 +238,7 @@ layer(FileSystemLayer)('raise step', test => {
 					})
 				)
 				expect(yield* TestConsole.logLines).toEqual([
-					'mng-review: raise on #17: success written, the head moved before the dismissal, so the change requests stay',
+					'mng-review: raise on #17: success written, the head or the base branch moved before the dismissal, so the change requests stay',
 				])
 			}).pipe(Effect.provide(Layer.fresh(TestConsole.layer)))
 	)

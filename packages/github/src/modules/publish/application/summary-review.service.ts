@@ -21,6 +21,7 @@ import {
 	getPriorMarker,
 	getPriorSummary,
 	toSummaryReviews,
+	toWriteHeads,
 } from '../domain/summary-review.helper'
 import {
 	toIncompleteSummary,
@@ -167,22 +168,25 @@ export const SummaryReviewServiceLive = Layer.effect(
 				toIncompleteSummary(draft.render(...args))
 			// Only a run whose reads were all complete releases the hold an unfinished marker keeps.
 			const unfinished = yield* isReadIncomplete
+			const before = yield* writes.readHead(pullNumber)
+			// A run that names no base branch judged the standing of the one this read shows.
+			const baseBranch = draft.baseBranch ?? before.base
 			const written = yield* writes.write(
 				pullNumber,
 				unfinished ? { ...draft, render } : draft,
 				found,
-				yield* writes.readHead(pullNumber)
+				before
 			)
-			const cleanup = yield* cleanups.cleanUp(found, written.id, {
-				head: draft.head,
-				current: (yield* writes.readHead(pullNumber)).current,
-			})
+			const after = yield* writes.readHead(pullNumber)
+			const cleanup = yield* cleanups.cleanUp(
+				found,
+				written.id,
+				toWriteHeads(draft.head, [before, after], baseBranch)
+			)
+			const last = yield* writes.readHead(pullNumber)
 			const { outlived, ...dismissal } = yield* dismissals.dismissStale(
 				pullNumber,
-				{
-					head: draft.head,
-					current: (yield* writes.readHead(pullNumber)).current,
-				},
+				toWriteHeads(draft.head, [before, after, last], baseBranch),
 				found.raw,
 				{ ...written, evidence: written.rendered.evidence }
 			)

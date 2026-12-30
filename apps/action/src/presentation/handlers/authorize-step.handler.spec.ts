@@ -65,7 +65,7 @@ layer(FileSystemLayer)('authorize step', test => {
 							fixture.paths.output
 						)
 					).toBe(
-						`authorized=true\npull_number=17\nbase_sha=${fixture.api.command.pullRequest.base.sha}\nhead_sha=${fixture.api.command.pullRequest.head.sha}\ndepth=${depth}\nagent=\n`
+						`authorized=true\npull_number=17\nbase_sha=${fixture.api.command.pullRequest.base.sha}\nbase_ref=${fixture.api.command.pullRequest.base.ref}\nhead_sha=${fixture.api.command.pullRequest.head.sha}\ndepth=${depth}\nagent=\n`
 					)
 					expect(fixture.loads).toEqual(['HEAD'])
 					expect(fixture.api.writes).toEqual([])
@@ -134,7 +134,7 @@ layer(FileSystemLayer)('authorize step', test => {
 				)
 				expect(yield* fs.readFileString(fixture.paths.output)).toBe(
 					scenario === 'authorized'
-						? `authorized=true\npull_number=17\nbase_sha=${fixture.api.command.pullRequest.base.sha}\nhead_sha=${fixture.api.command.pullRequest.head.sha}\ndepth=\nagent=\n`
+						? `authorized=true\npull_number=17\nbase_sha=${fixture.api.command.pullRequest.base.sha}\nbase_ref=${fixture.api.command.pullRequest.base.ref}\nhead_sha=${fixture.api.command.pullRequest.head.sha}\ndepth=\nagent=\n`
 						: 'authorized=false\n'
 				)
 				expect(yield* fs.readFileString(fixture.paths.summary)).toContain(

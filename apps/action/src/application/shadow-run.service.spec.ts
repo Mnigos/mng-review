@@ -412,7 +412,7 @@ layer(FileSystemLayer, { excludeTestServices: true })(
 
 layer(Layer.empty)('ShadowRunService prior runs', test => {
 	test.effect(
-		'at the limit skips before probing the endpoint or starting review',
+		'synchronize at the limit skips before probing the endpoint or starting review',
 		() =>
 			Effect.gen(function* () {
 				const fixture = harness()
@@ -425,7 +425,9 @@ layer(Layer.empty)('ShadowRunService prior runs', test => {
 				expect(
 					yield* fixture.run({
 						eventName: 'pull_request_target',
-						readEvent: Effect.succeed(JSON.stringify(eventPayload())),
+						readEvent: Effect.succeed(
+							JSON.stringify({ ...eventPayload(), action: 'synchronize' })
+						),
 						readPrior: readPriorSpy,
 					})
 				).toMatchObject({
@@ -436,30 +438,32 @@ layer(Layer.empty)('ShadowRunService prior runs', test => {
 				expect(fixture.runSpy).not.toHaveBeenCalled()
 			})
 	)
-	test.effect(
-		'ready_for_review runs at the limit and passes the earlier head for incremental input',
-		() =>
-			Effect.gen(function* () {
-				const fixture = harness()
-				expect(
-					yield* fixture.run({
-						eventName: 'pull_request_target',
-						readEvent: Effect.succeed(
-							JSON.stringify({ ...eventPayload(), action: 'ready_for_review' })
-						),
-						readPrior: () =>
-							Effect.succeed({
-								runs: fixture.rules.config.limits.max_runs_per_pr,
-								head: 'earlier-head',
-							}),
-					})
-				).toMatchObject({ status: 'reviewed' })
-				expect(fixture.probeSpy).toHaveBeenCalledTimes(1)
-				expect(fixture.runSpy).toHaveBeenCalledWith(
-					expect.objectContaining({ since: 'earlier-head' })
-				)
-			})
-	)
+	for (const action of ['ready_for_review', 'edited'] as const)
+		test.effect(
+			`${action} runs at the limit and passes the earlier head for incremental input`,
+			() =>
+				Effect.gen(function* () {
+					const fixture = harness()
+					expect(
+						yield* fixture.run({
+							eventName: 'pull_request_target',
+							readEvent: Effect.succeed(
+								JSON.stringify({ ...eventPayload(), action })
+							),
+							readPrior: () =>
+								Effect.succeed({
+									runs: fixture.rules.config.limits.max_runs_per_pr,
+									head: 'earlier-head',
+									base: 'main',
+								}),
+						})
+					).toMatchObject({ status: 'reviewed' })
+					expect(fixture.probeSpy).toHaveBeenCalledTimes(1)
+					expect(fixture.runSpy).toHaveBeenCalledWith(
+						expect.objectContaining({ since: 'earlier-head' })
+					)
+				})
+		)
 	for (const head of [undefined, 'earlier-head'])
 		for (const trigger of ['auto', 'manual'] as const)
 			test.effect(
@@ -482,6 +486,7 @@ layer(Layer.empty)('ShadowRunService prior runs', test => {
 								readPrior: () =>
 									Effect.succeed({
 										runs: 1,
+										base: 'main',
 										...(head === undefined ? {} : { head }),
 									}),
 							})
@@ -647,7 +652,7 @@ layer(Layer.empty)('split prepare and review', test => {
 							status: 'ready',
 							event: { ...event, pr: { ...event.pr, trigger } },
 							threads: [],
-							prior: { runs: 1, head: 'earlier-head' },
+							prior: { runs: 1, head: 'earlier-head', base: 'main' },
 						})
 					).toMatchObject({ status: 'reviewed' })
 					expect(fixture.loadSpy).toHaveBeenCalledExactlyOnceWith(BASE_SHA)

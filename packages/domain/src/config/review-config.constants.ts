@@ -54,7 +54,12 @@ export const DEFAULT_PRESET = {
 	},
 	commands: { allow: [] },
 	disputes: { accept_intentional_up_to: 'medium', max_rounds: 1 },
-	verdict: { blocking_severity: 'medium', mode: 'approve', never_approve: [] },
+	verdict: {
+		blocking_severity: 'medium',
+		mode: 'approve',
+		never_approve: [],
+		status_branches: [],
+	},
 	models: {
 		router: { model: 'gpt-6-luna', effort: 'low' },
 		reviewer: [

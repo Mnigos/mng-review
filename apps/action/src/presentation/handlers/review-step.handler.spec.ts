@@ -3,20 +3,30 @@ import { ConfigError } from '@mng-review/domain'
 import {
 	EndpointProbeService,
 	GitError,
+	makeReviewLayer,
+	reviewChange,
+	type ReviewRequest,
+	type ReviewRunRequest,
 	ReviewRunService,
+	ReviewService,
 	ReplyService,
 	ModelHealthService,
 	RepoToolsService,
+	RulesServiceLive,
 	makeReplyLayer,
 	TokenLedgerLive,
+	toEmptyReviewReport,
 } from '@mng-review/engine'
 import {
+	parseSummaryMarker,
 	ReplyDecisionService,
 	ReplyDecisionServiceLive,
 	ThreadRecheckService,
 } from '@mng-review/github'
 import { Effect, FileSystem, Layer } from 'effect'
 import { HttpClient } from 'effect/http'
+// oxlint-disable-next-line no-restricted-imports -- Reuse the successful finder report used by publish tests.
+import { agentReport } from '../../../../../packages/github/src/shared/mocks/publish-test.helper'
 // oxlint-disable-next-line no-restricted-imports -- The test brief requires shared GitHub reply fixtures.
 import {
 	decidedReply,
@@ -34,6 +44,7 @@ import {
 } from '../../application/shadow-run.service'
 import type { PreparedRun } from '../../application/shadow-run.types'
 import { parseOutcomeFile } from '../../infrastructure/outcome-file.parser'
+import { parsePreparedRun } from '../../infrastructure/prepared-run.parser'
 import { parsePullRequestEvent } from '../../infrastructure/pull-request-event.parser'
 import {
 	cleanupRepos,
@@ -41,13 +52,26 @@ import {
 	gitLayer,
 } from '../../shared/mocks/git-test.helper'
 import { recheckProposals } from '../../shared/mocks/outcome-file.helper'
+import { eventPayload } from '../../shared/mocks/pull-request-event.helper'
 import { stepFixture } from '../../shared/mocks/step-test.helper'
+import { runPrepareStep } from './prepare-step.handler'
+import { runPublishStep } from './publish-step.handler'
 import { runReviewStep } from './review-step.handler'
 
 vi.mock('@mng-review/engine', async importOriginal => {
 	const engine = await importOriginal<typeof import('@mng-review/engine')>()
 	return { ...engine, makeReplyLayer: vi.fn(engine.makeReplyLayer) }
 })
+
+vi.mock(
+	'../../../../../packages/engine/src/modules/review/infrastructure/review.layers',
+	async importOriginal => ({
+		...(await importOriginal<
+			typeof import('../../../../../packages/engine/src/modules/review/infrastructure/review.layers')
+		>()),
+		makeReviewLayer: vi.fn(),
+	})
+)
 
 const NO_REPLY_DECISIONS = Layer.succeed(ReplyDecisionService, {
 	decide: () => Effect.succeed(undefined),
@@ -60,6 +84,176 @@ const NO_CONVERSE = Layer.succeed(ConverseRunService, {
 afterEach(() => {
 	cleanupRepos()
 })
+
+layer(FileSystemLayer, { excludeTestServices: true })(
+	'publish markers and incremental review input',
+	test => {
+		for (const scenario of [
+			'retargeted',
+			'same base',
+			'legacy marker',
+		] as const)
+			test.effect(
+				`an incremental agent reads the right files after a ${scenario} review`,
+				() =>
+					Effect.gen(function* () {
+						const fixture = stepFixture(undefined, true)
+						const fs = yield* FileSystem.FileSystem
+						const { repo } = fixture
+						const riskyPath = 'src/items/store.ts'
+						const nextPath = 'src/items/index.ts'
+						repo.git('switch', '--quiet', '--detach', fixture.base)
+						repo.write(
+							'.mng/agents/storage.md',
+							'---\ntitle: Storage\nkind: bug\ninput: incremental\nwhen:\n  paths: ["src/items/**"]\n---\nCheck changed storage behavior.\n'
+						)
+						repo.git('add', '.mng/agents/storage.md')
+						repo.git('commit', '-m', 'declare the storage agent')
+						const mainBase = repo.git('rev-parse', 'HEAD')
+						repo.write(riskyPath, 'first\nnew value\nlast\n')
+						repo.git('add', riskyPath)
+						repo.git('commit', '-m', 'change storage')
+						const firstHead = repo.git('rev-parse', 'HEAD')
+						repo.write(nextPath, 'export const pageSize = 10\n')
+						repo.git('add', nextPath)
+						repo.git('commit', '-m', 'add item list')
+						const nextHead = repo.git('rev-parse', 'HEAD')
+						const firstBase = scenario === 'retargeted' ? 'lenient' : 'main'
+						const payload = eventPayload()
+						const setRun = (ref: string, base: string, head: string) => {
+							const pr = fixture.api.command.pullRequest
+							fixture.api.command.pullRequest = {
+								...pr,
+								base: { ...pr.base, ref, sha: base },
+								head: { ...pr.head, sha: head },
+							}
+							return fs.writeFileString(
+								fixture.environment.GITHUB_EVENT_PATH,
+								JSON.stringify({
+									...payload,
+									action: 'synchronize',
+									pull_request: {
+										...payload.pull_request,
+										base: { ...payload.pull_request.base, ref, sha: base },
+										head: { ...payload.pull_request.head, sha: head },
+									},
+								})
+							)
+						}
+						vi.mocked(makeReviewLayer).mockReturnValue(
+							Layer.succeed(ReviewService, {
+								review: ({ planReport }: ReviewRequest) =>
+									Effect.succeed({
+										...toEmptyReviewReport(planReport, 0),
+										agents: planReport.plan.runs.map(run => ({
+											...agentReport(),
+											name: run.name,
+											model: run.model,
+										})),
+									}),
+							})
+						)
+						const git = gitLayer(repo.root)
+						const rules = RulesServiceLive.pipe(Layer.provide(git))
+						const prepare = PrepareRunServiceLive.pipe(Layer.provide(rules))
+						const runSpy = vi.fn((request: ReviewRunRequest) =>
+							reviewChange({
+								...request,
+								routerDisabledReason: 'fixture',
+							}).pipe(
+								Effect.provide(git),
+								Effect.provide(TokenLedgerLive),
+								Effect.provideService(
+									HttpClient.HttpClient,
+									HttpClient.make(() =>
+										Effect.die('review tests use the in-memory model layer')
+									)
+								)
+							)
+						)
+						const prepareStep = runPrepareStep.pipe(
+							Effect.provide(prepare),
+							Effect.provide(fixture.publisherLayer),
+							Effect.provide(fixture.envLayer())
+						)
+						const reviewStep = runReviewStep.pipe(
+							Effect.provide(
+								ShadowRunServiceLive.pipe(
+									Layer.provide(prepare),
+									Layer.provide(
+										Layer.mergeAll(
+											rules,
+											Layer.succeed(ReviewRunService, { run: runSpy }),
+											Layer.succeed(EndpointProbeService, {
+												probe: () => Effect.succeed({ status: 'online' }),
+											})
+										)
+									)
+								)
+							),
+							Effect.provide(NO_CONVERSE),
+							Effect.provide(NO_REPLY_DECISIONS),
+							Effect.provideService(ThreadRecheckService, {
+								propose: () =>
+									Effect.succeed({ checked: 0, rejected: [], tokens: {} }),
+							}),
+							Effect.provide(fixture.envLayer())
+						)
+						yield* setRun(
+							firstBase,
+							firstBase === 'lenient' ? fixture.base : mainBase,
+							firstHead
+						)
+						yield* prepareStep
+						yield* reviewStep
+						yield* runPublishStep.pipe(
+							Effect.provide(fixture.publishRunLayer),
+							Effect.provide(fixture.envLayer())
+						)
+						const [posted] = fixture.api.reviews
+						expect(parseSummaryMarker(posted?.body ?? '')).toMatchObject({
+							head: firstHead,
+							base: firstBase,
+							finished: true,
+						})
+						if (scenario === 'legacy marker' && posted) {
+							const body = posted.body.replace(/,"base":"main"/u, '')
+							expect(parseSummaryMarker(body)).not.toHaveProperty('base')
+							fixture.api.reviews[0] = { ...posted, body }
+						}
+						yield* setRun('main', mainBase, nextHead)
+						yield* prepareStep
+						const prepared = yield* parsePreparedRun(
+							yield* fs.readFileString(fixture.paths.prepared)
+						)
+						expect(prepared).toMatchObject({
+							status: 'ready',
+							prior: { head: firstHead },
+						})
+						if (scenario === 'legacy marker')
+							expect(prepared).not.toHaveProperty('prior.base')
+						else expect(prepared).toHaveProperty('prior.base', firstBase)
+						yield* reviewStep
+						expect(runSpy).toHaveBeenCalledTimes(2)
+						const outcome = yield* parseOutcomeFile(
+							yield* fs.readFileString(fixture.paths.outcome)
+						)
+						expect(outcome.status).toBe('reviewed')
+						const [storage] =
+							outcome.report?.planReport.plan.runs.filter(
+								run => run.name === 'storage'
+							) ?? []
+						expect(storage?.files.toSorted()).toEqual(
+							scenario === 'same base' ? [nextPath] : [nextPath, riskyPath]
+						)
+						const request = runSpy.mock.calls[1]?.[0]
+						if (scenario === 'same base')
+							expect(request).toHaveProperty('since', firstHead)
+						else expect(request).not.toHaveProperty('since')
+					})
+			)
+	}
+)
 
 layer(FileSystemLayer)(
 	'review step without any GitHub layer or token',

@@ -11,10 +11,27 @@ import {
 	type MarkerUpdate,
 	toNextSummaryMarker,
 	toAnsweredMarker,
+	isOtherBase,
 	toHoldFlags,
 	toJudgedMarker,
 	toRepliedMarker,
 } from './summary-marker.helper'
+
+describe('isOtherBase', () => {
+	test.each([
+		['lenient', 'main', true],
+		['main', 'main', false],
+		[undefined, 'main', false],
+		['lenient', undefined, false],
+		[undefined, undefined, false],
+	] as const)(
+		'compares marked base %s with current base %s',
+		(marked, current, expected) => {
+			const marker = marked === undefined ? {} : { base: marked }
+			expect(isOtherBase(marker, current)).toBe(expected)
+		}
+	)
+})
 
 describe('toNextSummaryMarker', () => {
 	test('a finished run replaces the reviewed head and unthreaded bug count', () => {
@@ -97,15 +114,22 @@ describe('toNextSummaryMarker', () => {
 		})
 	})
 
-	test('the first unfinished run records neither a head nor its partial bug count', () => {
+	test('the first unfinished run records its base and bug count without a head', () => {
 		expect(
 			toNextSummaryMarker(undefined, {
 				head: 'partial',
+				base: 'main',
 				finished: false,
 				partial: false,
 				unthreadedBugs: 2,
 			})
-		).toEqual({ v: MARKER_VERSION, runs: 1, finished: false })
+		).toEqual({
+			v: MARKER_VERSION,
+			runs: 1,
+			base: 'main',
+			finished: false,
+			unthreadedBugs: 2,
+		})
 	})
 
 	test.each([undefined, 3])(
@@ -150,6 +174,27 @@ const PREVIOUS = {
 } as const satisfies SummaryMarker
 
 describe('toNextSummaryMarker partial review rules', () => {
+	test.each([undefined, 'lenient'] as const)(
+		'a partial run preserves a marker without a head and with base %s',
+		base => {
+			const previous = {
+				v: MARKER_VERSION,
+				runs: 1,
+				finished: false,
+				...(base === undefined ? {} : { base }),
+			} as const satisfies SummaryMarker
+			expect(
+				toNextSummaryMarker(previous, {
+					head: 'new-head',
+					base: 'main',
+					finished: true,
+					partial: true,
+					unthreadedBugs: 0,
+				})
+			).toEqual({ ...previous, runs: 2 })
+		}
+	)
+
 	test('a full finished run advances the head and keeps the reserved manual runs', () => {
 		expect(
 			toNextSummaryMarker(PREVIOUS, {
@@ -330,15 +375,31 @@ describe('toNextSummaryMarker unthreaded bugs', () => {
 			)
 		).toEqual({ ...PREVIOUS, runs: 9, unthreadedBugs: 3 })
 	})
-	test('a first unfinished full review never records its unthreaded bugs', () => {
+	test('another unfinished full review adds its bugs to a marker without a head', () => {
 		expect(
-			toNextSummaryMarker(undefined, {
-				head: 'new-head',
-				finished: false,
-				partial: false,
-				unthreadedBugs: 2,
-			})
-		).toEqual({ v: MARKER_VERSION, runs: 1, finished: false })
+			toNextSummaryMarker(
+				{
+					v: MARKER_VERSION,
+					runs: 1,
+					base: 'main',
+					finished: false,
+					unthreadedBugs: 1,
+				},
+				{
+					head: 'new-head',
+					base: 'main',
+					finished: false,
+					partial: false,
+					unthreadedBugs: 2,
+				}
+			)
+		).toEqual({
+			v: MARKER_VERSION,
+			runs: 2,
+			base: 'main',
+			finished: false,
+			unthreadedBugs: 3,
+		})
 	})
 })
 

@@ -13,7 +13,11 @@ import { parseSummaryMarker } from './publish-marker.parser'
 import type { SummaryMarker } from './publish-marker.schema'
 import { MARKER_VERSION } from './publish.constants'
 import type { SummaryComment, SummaryReview } from './publish.types'
-import type { ReviewDecision } from './review-event.helper'
+import {
+	isMoved,
+	type LatestHead,
+	type ReviewDecision,
+} from './review-event.helper'
 import { getSummary } from './summary-comment.helper'
 import { toCountedMarker, toReadMarker } from './summary-marker.helper'
 
@@ -103,6 +107,35 @@ export function getPriorMarker(
 export interface WriteHeads {
 	readonly head: string
 	readonly current: string | undefined
+	/** The pull request is into another branch than the default one, where no approval stands. */
+	readonly offDefault?: boolean
+	/** Another head or base branch than the run reviewed, or a failed read: its evidence clears nothing. */
+	readonly moved?: boolean
+}
+
+/**
+ * What the run reviewed beside what the last of its `reads` of the pull request found. When that
+ * read failed, the base branch is the last one a read showed: an approval off the default branch
+ * still goes, while the unknown head clears nothing.
+ */
+export function toWriteHeads(
+	head: string,
+	reads: readonly [LatestHead, ...LatestHead[]],
+	baseBranch?: string
+): WriteHeads {
+	const latest = reads.at(-1) ?? reads[0]
+	const known = reads.findLast(read => read.current !== undefined)
+	return {
+		head,
+		current: latest.current,
+		offDefault: known?.intoDefault === false,
+		moved: isMoved(latest, head, baseBranch),
+	}
+}
+
+/** Whether the run reviewed what the pull request is now: the same head and base branch. */
+export function isCurrentRun(heads: WriteHeads): boolean {
+	return heads.current === heads.head && heads.moved !== true
 }
 
 /**
@@ -110,7 +143,8 @@ export interface WriteHeads {
  * current identity wrote it, it is not hidden and the run posts no new thread; and its state is the
  * one the run posts, or any state when the run keeps it. An approval or change request stands for
  * its commit, so it is edited only by a run on that commit while it is the current head: one on an
- * older commit, or one on the current head while the run reviewed another, gets a new review.
+ * older commit, or one on the current head while the run reviewed another head or base branch, gets a
+ * new review.
  */
 export function getEditableReview(
 	reviews: readonly SummaryReview[],
@@ -122,9 +156,7 @@ export function getEditableReview(
 	if (fresh || !latest?.mine || latest.minimized) return undefined
 	if (
 		VERDICT_STATES.has(latest.state) &&
-		(heads.current === undefined ||
-			latest.commit !== heads.current ||
-			heads.head !== heads.current)
+		(!isCurrentRun(heads) || latest.commit !== heads.current)
 	)
 		return undefined
 	if (decision.keep) return latest
@@ -178,10 +210,11 @@ export function getStaleChangeRequests(
  * The ids of the owned approvals that outlived their head once `written` is on the pull request.
  * `heads.current` is the pull request's head as publishing read it again. An approval on the
  * current head stays whenever the run reviewed another head, and with that head unread none is
- * dismissed, since none is known to be stale. Otherwise: every approval of another owned identity,
+ * dismissed, since none is known to be stale, except off the default branch. Otherwise: every approval of another owned identity,
  * which the write replaces, on the current head only when the run reviewed it; and unless the
  * write left the current identity's approval on the current head, the current identity's approvals
- * on another commit (or none read).
+ * on another commit (or none read). Off the default branch every owned approval is stale: it was
+ * given for the default branch's rules and diff, not for this branch's.
  */
 export function getStaleApprovals(
 	reviews: readonly PullRequestReview[],
@@ -191,16 +224,17 @@ export function getStaleApprovals(
 	written: WrittenReview
 ): readonly number[] {
 	const head = heads.current
-	if (head === undefined) return []
+	if (head === undefined && heads.offDefault !== true) return []
 	const approvedHere = written.state === 'APPROVED' && written.commit === head
 	const offHead = (review: PullRequestReview) => review.commit?.oid !== head
 	return reviews.flatMap(review =>
 		review.state === 'APPROVED' &&
 		review.databaseId !== null &&
 		isOwnedBot(review.author, owned) &&
-		(isIdentity(review.author, current)
-			? !approvedHere && offHead(review)
-			: heads.head === head || offHead(review))
+		(heads.offDefault === true ||
+			(isIdentity(review.author, current)
+				? !approvedHere && offHead(review)
+				: isCurrentRun(heads) || offHead(review)))
 			? [review.databaseId]
 			: []
 	)
@@ -215,16 +249,18 @@ export interface LeftReview {
 
 /**
  * The review a write just left, when it outlived its head: its commit is not the current head as
- * read after the write, because a push landed between the two reads. An approval always goes; a
+ * read after the write, because a push landed between the two reads. An approval always goes, also
+ * when the pull request moved off the default branch between them (`offDefault`); a
  * change request goes only when this write posted it, since one it edited may still have its
  * evidence and stays until a clearing write. Unset when that read failed, since the review is not
  * known to be stale.
  */
 export function getOutlivedReview(
 	written: LeftReview,
-	current: string | undefined
+	{ current, offDefault }: Omit<WriteHeads, 'head'>
 ): number | undefined {
 	const { review } = written
+	if (review.state === 'APPROVED' && offDefault === true) return written.id
 	if (current === undefined || review.commit === current) return undefined
 	if (review.state === 'APPROVED') return written.id
 	return review.state === 'CHANGES_REQUESTED' && written.created
@@ -236,8 +272,9 @@ export function getOutlivedReview(
  * Earlier reviews of an owned identity a write hides as outdated: unedited, visible, with a body,
  * other than the one the write kept. The bot's reviews from before the summary moved into them
  * ("N new comment(s)") have no marker and are hidden too. An approval or change request on the
- * current head stays visible when the run reviewed another head, and every one when the current
- * head could not be read: neither is known to be outdated.
+ * current head stays visible when the run reviewed another head or base branch, and every one when
+ * the current head could not be read: neither is known to be outdated. An approval off the default
+ * branch is, since the write dismisses it.
  */
 export function getStaleReviews(
 	reviews: readonly PullRequestReview[],
@@ -248,8 +285,9 @@ export function getStaleReviews(
 	const standing = (review: PullRequestReview) =>
 		heads !== undefined &&
 		VERDICT_STATES.has(review.state) &&
+		!(review.state === 'APPROVED' && heads.offDefault === true) &&
 		(heads.current === undefined ||
-			(heads.head !== heads.current && review.commit?.oid === heads.current))
+			(!isCurrentRun(heads) && review.commit?.oid === heads.current))
 	return reviews.filter(
 		review =>
 			review.databaseId !== kept &&

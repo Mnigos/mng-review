@@ -7,10 +7,11 @@ import {
 	toStoredWaits,
 } from './summary-marker.helper'
 
-/** What a reply-only run judges a summary with: its owner waits, its head and its thread bugs. */
+/** What a reply-only run judges a summary with: its owner waits, its head and base branch, its thread bugs. */
 export interface ReplyJudgeInput {
 	readonly waits: StoredWaitInput
 	readonly head: string
+	readonly baseBranch: string
 	/** Open confirmed bug threads after the run's answers. */
 	readonly threadBugs: number
 }
@@ -41,6 +42,11 @@ export function toReplyJudgement(
 	return {
 		marker,
 		judging,
-		standing: toReplyStanding(judging, input.head, input.threadBugs),
+		standing: toReplyStanding(
+			judging,
+			input.head,
+			input.threadBugs,
+			input.baseBranch
+		),
 	}
 }

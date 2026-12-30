@@ -46,6 +46,11 @@ export interface CommandTarget {
 	/** The commits the authorize job checked; the later jobs check out and fetch these. */
 	readonly base: string
 	readonly head: string
+	/**
+	 * The base branch the authorize job checked, which every later job of a command compares with
+	 * the pull request's; empty when it was not passed, which matches no branch, so the run stops.
+	 */
+	readonly baseRef: string
 	readonly depth: 'deep' | 'quick' | undefined
 	readonly agent: string | undefined
 }
@@ -53,12 +58,15 @@ export interface CommandTarget {
 /**
  * Reads `MNG_REVIEW_TARGET_PR`, `_BASE` and `_HEAD`, and `MNG_REVIEW_COMMAND_DEPTH` and `_AGENT`;
  * a missing or malformed number or commit fails, and a depth other than `deep`, `quick` or empty
- * fails.
+ * fails. `MNG_REVIEW_TARGET_BASE_REF` is empty for the reply schedule, which compares commits.
  */
 export const commandTargetConfig = Config.all({
 	pullNumber: Config.Int('MNG_REVIEW_TARGET_PR'),
 	base: Config.schema(commitShaSchema, 'MNG_REVIEW_TARGET_BASE'),
 	head: Config.schema(commitShaSchema, 'MNG_REVIEW_TARGET_HEAD'),
+	baseRef: Config.String('MNG_REVIEW_TARGET_BASE_REF').pipe(
+		Config.withDefault('')
+	),
 	depth: Config.Literals(COMMAND_DEPTHS, 'MNG_REVIEW_COMMAND_DEPTH').pipe(
 		Config.withDefault('' as const)
 	),
@@ -68,6 +76,7 @@ export const commandTargetConfig = Config.all({
 		pullNumber: settings.pullNumber,
 		base: settings.base,
 		head: settings.head,
+		baseRef: settings.baseRef,
 		depth: settings.depth || undefined,
 		agent: Option.getOrUndefined(settings.agent)?.trim() || undefined,
 	}))

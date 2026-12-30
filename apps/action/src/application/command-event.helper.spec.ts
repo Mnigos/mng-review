@@ -16,13 +16,14 @@ const PULL_REQUEST = {
 	base: {
 		sha: 'api-base',
 		ref: 'develop',
-		repo: { full_name: 'example/project' },
+		repo: { full_name: 'example/project', default_branch: 'main' },
 	},
 	head: { sha: 'api-head', repo: { full_name: 'example/fork' } },
 } as const satisfies Parameters<typeof toCommandEvent>[0]
 const SETTINGS = {
 	pullNumber: 17,
 	base: 'a'.repeat(40),
+	baseRef: 'develop',
 	head: 'b'.repeat(64),
 	depth: 'deep',
 	agent: 'storage',

@@ -6,6 +6,9 @@ import {
 	GitHubWriteConfigLive,
 	ListCompleteness,
 	OwnedIdentities,
+	RaiseService,
+	ReplyFindService,
+	StatusBranches,
 	StatusSweepService,
 } from '@mng-review/github'
 import { Effect, FileSystem, Layer } from 'effect'
@@ -15,6 +18,8 @@ import {
 } from '../../shared/mocks/git-test.helper'
 import { RiskSweepOffLayer } from '../../shared/mocks/risk-run.helper'
 import { stepFixture } from '../../shared/mocks/step-test.helper'
+import { runFindStep } from './find-step.handler'
+import { runRaiseStep } from './raise-step.handler'
 import {
 	failSweepConfig,
 	RISK_MATRIX_LIMIT,
@@ -31,12 +36,85 @@ const PULL = {
 	base: {
 		sha: 'a'.repeat(40),
 		ref: 'main',
-		repo: { full_name: 'example/project' },
+		repo: { full_name: 'example/project', default_branch: 'main' },
 	},
 	head: { sha: 'b'.repeat(40), repo: { full_name: 'example/project' } },
 } as const
 
 afterEach(cleanupRepos)
+
+layer(FileSystemLayer)('default branch status configuration', test => {
+	test.effect(
+		'find, raise and sweep use verdict.status_branches from HEAD rules',
+		() =>
+			Effect.gen(function* () {
+				const fixture = stepFixture(undefined, true)
+				const branches = ['lenient'] as const
+				const loadSpy = vi.fn(() =>
+					Effect.succeed({
+						...fixture.rules,
+						config: {
+							...fixture.rules.config,
+							verdict: {
+								...fixture.rules.config.verdict,
+								status_branches: branches,
+							},
+						},
+					})
+				)
+				const observed = vi.fn<(value: readonly string[]) => void>()
+				const observe = StatusBranches.pipe(
+					Effect.tap(value => Effect.sync(() => observed(value)))
+				)
+				const dependencies = Layer.mergeAll(
+					Layer.succeed(RulesService, { load: loadSpy }),
+					Layer.succeed(ReplyFindService, {
+						find: () => Effect.succeed({ candidates: [], read: 0, failed: 0 }),
+						readPending: () =>
+							Effect.die('find does not read a single pull request'),
+					}),
+					Layer.succeed(RaiseService, {
+						findDue: () =>
+							observe.pipe(
+								Effect.as({
+									pulls: [],
+									read: 0,
+									failed: 0,
+									unscanned: 0,
+									deferred: 0,
+								})
+							),
+						raise: () =>
+							observe.pipe(
+								Effect.as({
+									outcome: 'not-due' as const,
+									dismissal: { dismissed: 0, failed: 0 },
+								})
+							),
+					}),
+					Layer.succeed(StatusSweepService, {
+						sweep: () => observe.pipe(Effect.as(SWEPT)),
+					}),
+					RiskSweepOffLayer
+				)
+				yield* Effect.gen(function* () {
+					yield* runFindStep
+					yield* runRaiseStep
+					yield* runSweepStep
+				}).pipe(
+					Effect.provide(dependencies),
+					Effect.provide(fixture.publisherLayer),
+					Effect.provide(fixture.envLayer({ MNG_REVIEW_TARGET_PR: '17' }))
+				)
+				expect(loadSpy.mock.calls).toEqual([['HEAD'], ['HEAD'], ['HEAD']])
+				expect(observed.mock.calls).toEqual([
+					[branches],
+					[branches],
+					[branches],
+				])
+			})
+	)
+})
 
 layer(FileSystemLayer)('sweep step app identity', test => {
 	for (const previous of [[], ['github-actions']])

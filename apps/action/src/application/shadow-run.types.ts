@@ -22,6 +22,8 @@ export interface PullRequestEvent {
 export interface PriorRun {
 	readonly runs: number
 	readonly head?: string
+	/** The base branch `head` was reviewed against; unset in older markers. */
+	readonly base?: string
 	/** Thread ids the summary marker says wait for the owner. */
 	readonly waiting?: readonly string[]
 }

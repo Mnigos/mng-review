@@ -51,6 +51,12 @@ export const summaryMarkerSchema = Schema.Struct({
 	v: Schema.Literal(MARKER_VERSION),
 	runs: countSchema,
 	head: Schema.optionalKey(Schema.String),
+	/**
+	 * The base branch `head` was reviewed against, or with no `head` yet the one of the last full run,
+	 * which did not finish. Rules and diff come from the base, so incremental input starts from `head`
+	 * only on the same one; unset in markers older than this field.
+	 */
+	base: Schema.optionalKey(Schema.String),
 	/** Whether the last run finished; the status sweep reads it, never the status text. */
 	finished: Schema.optionalKey(Schema.Boolean),
 	/**
@@ -62,7 +68,8 @@ export const summaryMarkerSchema = Schema.Struct({
 	manualRuns: Schema.optionalKey(countSchema),
 	/**
 	 * Bugs on `head` that got no thread (in the summary, or unposted): the last full review's, plus
-	 * those of every run since on the same head that did not replace it. Such a run and the status
+	 * those of every run since on the same head that did not replace it, or of every run while none
+	 * finished. Such a run and the status
 	 * sweep count them, since no thread holds them; the next full review replaces the count.
 	 */
 	unthreadedBugs: Schema.optionalKey(countSchema),
@@ -91,6 +98,8 @@ export const replyMarkerSchema = Schema.Struct({
 	action: Schema.Literals(REPLY_ACTIONS),
 	commit: Schema.String,
 	reply: Schema.optionalKey(Schema.Int),
+	/** The base branch it was decided on; a closing answer closes its thread only there. */
+	base: Schema.optionalKey(Schema.String),
 	/** Every acted-on reply in the thread this answer names, at the version its read saw. */
 	answers: Schema.optionalKey(answerListSchema),
 	/**

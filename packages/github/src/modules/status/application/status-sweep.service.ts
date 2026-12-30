@@ -1,5 +1,8 @@
 import { Context, Effect, Layer } from 'effect'
-import type { CommitStatus } from '../../../platform/github-api.schema'
+import type {
+	CommitStatus,
+	OpenPullRequest,
+} from '../../../platform/github-api.schema'
 import { GitHubReviewService } from '../../../platform/github-review.service'
 import { GitHubStatusService } from '../../../platform/github-status.service'
 import type { GitHubApiError } from '../../../platform/github.errors'
@@ -8,6 +11,7 @@ import {
 	restartListCount,
 } from '../../../platform/list-completeness.context'
 import type { OwnedIdentities } from '../../../platform/owned-identities.context'
+import { isStatusBranch } from '../../../platform/status-branches.context'
 import { ThreadReplyServiceLive } from '../../publish/application/thread-reply.service'
 import type {
 	IncompletePull,
@@ -16,6 +20,7 @@ import type {
 } from '../domain/status-sweep.types'
 import {
 	type CommitStatusText,
+	toBranchStatus,
 	toHeldStatus,
 	toLoweredStatus,
 	toNextSweptStatus,
@@ -37,7 +42,9 @@ export interface SweepResult {
 /**
  * Lowers the `MNG Review` status of open pull requests whose head already carries one of an owned
  * identity, from the open bug threads of the owned identities now: a bug a run reopened, a wait it
- * recorded, an unfinished run or a list read that left a node out. It runs no model, posts no
+ * recorded, an unfinished run, a list read that left a node out, or a base branch that may not turn
+ * the status green (`OTHER_BRANCH_STATUS`), unless another open pull request with the same head is
+ * into one that may: they share the status, and that one's review earned it. It runs no model, posts no
  * comment, dismisses no review and never writes `success`: every raise holds the pull request's
  * publish group, and between runs only the reply schedule's raise job (`RaiseService`) raises.
  * Pull requests the bot never reviewed are left alone. What it reads and judges is
@@ -103,24 +110,35 @@ export const StatusSweepServiceLive = Layer.effect(
 		 * write. `undefined` when the head has no status of the bot.
 		 */
 		const judge = Effect.fn('StatusSweepService.judge')(function* (
-			pullNumber: number,
-			head: string,
-			allow: readonly string[]
+			pull: OpenPullRequest,
+			allow: readonly string[],
+			greenHeads: ReadonlySet<string>
 		) {
+			const { number: pullNumber, base } = pull
+			const head = pull.head.sha
 			const previous = yield* github.getStatus(head)
 			if (!previous) return undefined
 			const reviews = yield* reviewsApi.listReviews(pullNumber, true)
-			const state = yield* pulls.read({ pullNumber, head, reviews, allow })
+			const state = yield* pulls.read({
+				pullNumber,
+				head,
+				baseBranch: base.ref,
+				reviews,
+				allow,
+			})
 			if (state.kind === 'duplicate')
 				return { kind: 'duplicate', previous } satisfies SweptJudgment
 			return {
 				kind: 'judged',
 				previous,
-				standing: toSweptStanding(
-					previous,
-					state.bugs,
-					state.finished,
-					state.uncleared
+				standing: toBranchStatus(
+					toSweptStanding(
+						previous,
+						state.bugs,
+						state.finished,
+						state.uncleared
+					),
+					greenHeads.has(head)
 				),
 				unfinished: state.unfinished,
 			} satisfies SweptJudgment
@@ -128,11 +146,12 @@ export const StatusSweepServiceLive = Layer.effect(
 
 		/** One pull request: `unknown` when it has no status of the bot, else whether it changed. */
 		const sweepOne = Effect.fn('StatusSweepService.sweepOne')(function* (
-			pullNumber: number,
-			head: string,
-			allow: readonly string[]
+			pull: OpenPullRequest,
+			allow: readonly string[],
+			greenHeads: ReadonlySet<string>
 		) {
-			const judged = yield* judge(pullNumber, head, allow)
+			const head = pull.head.sha
+			const judged = yield* judge(pull, allow, greenHeads)
 			if (!judged) return { outcome: 'unknown' } satisfies SweptPull
 			const { previous } = judged
 			if (judged.kind === 'duplicate')
@@ -162,15 +181,25 @@ export const StatusSweepServiceLive = Layer.effect(
 			allow: readonly string[] = []
 		) {
 			const open = yield* github.listOpenPullRequests()
+			const heads = yield* Effect.forEach(
+				open,
+				pull =>
+					isStatusBranch(pull.base).pipe(
+						Effect.map(allowed => (allowed ? [pull.head.sha] : []))
+					),
+				{ concurrency: 1 }
+			)
+			/** Heads of the open pull requests whose base branch may turn the shared status green. */
+			const greenHeads = new Set(heads.flat())
 			const swept = yield* Effect.forEach(
 				open,
 				pull =>
 					Effect.gen(function* () {
 						// A failed read still reports the lists the reads before it left a node out of.
 						const result: SweptPull = yield* sweepOne(
-							pull.number,
-							pull.head.sha,
-							allow
+							pull,
+							allow,
+							greenHeads
 						).pipe(
 							Effect.orElseSucceed((): SweptPull => ({ outcome: 'failed' }))
 						)

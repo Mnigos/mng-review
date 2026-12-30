@@ -46,13 +46,13 @@ const CASES = [
 		name: 'a moved head',
 		evidence: { ...COVERED_REVIEW, onHead: false },
 		expected:
-			'the pull request moved to another commit, or could not be read again, while this run worked, so the earlier state stands.',
+			'the pull request moved to another commit or base branch, or could not be read again, while this run worked, so the earlier state stands.',
 	},
 	{
 		name: 'a reply-only run whose head moved',
 		evidence: { ...REPLIED, current: false, onHead: false },
 		expected:
-			'the pull request moved to another commit, or could not be read again, while this run worked, so the earlier state stands.',
+			'the pull request moved to another commit or base branch, or could not be read again, while this run worked, so the earlier state stands.',
 	},
 	{
 		name: 'a reply-only run after a full review with a failed run',

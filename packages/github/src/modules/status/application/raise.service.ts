@@ -1,5 +1,8 @@
 import { Clock, Context, Duration, Effect, Layer, Ref, Result } from 'effect'
-import type { OpenPullRequest } from '../../../platform/github-api.schema'
+import type {
+	OpenPullRequest,
+	PullRequest,
+} from '../../../platform/github-api.schema'
 import { GitHubApiService } from '../../../platform/github-api.service'
 import { GitHubReviewService } from '../../../platform/github-review.service'
 import { GitHubStatusService } from '../../../platform/github-status.service'
@@ -10,6 +13,7 @@ import {
 	restartListCount,
 } from '../../../platform/list-completeness.context'
 import { OwnedIdentities } from '../../../platform/owned-identities.context'
+import { isStatusBranch } from '../../../platform/status-branches.context'
 import {
 	ReviewDismissService,
 	ReviewDismissServiceLive,
@@ -19,6 +23,7 @@ import { getStaleChangeRequests } from '../../publish/domain/summary-review.help
 import { toClearedMessage } from '../../publish/presentation/summary-status.formatter'
 import { getScanStride } from '../domain/raise-scan.helper'
 import {
+	toBranchStatus,
 	toLoweredStatus,
 	toNextSweptStatus,
 	toSweptStanding,
@@ -28,6 +33,7 @@ import {
 	CLEARING,
 	getWriteOutcome,
 	isDue,
+	isSamePull,
 	NO_DISMISSAL,
 } from './raise.service.helper'
 import type {
@@ -50,8 +56,8 @@ import type {
  * thread, no bug without a thread in the newest marker's `unthreadedBugs` (on any head for a change
  * request; only a later marker that no longer lists them clears them), nothing waiting for the owner
  * and no summary an incomplete run left, with every list read complete (`PullStateService.read`).
- * The status follows the sweep's rules (`toNextSweptStatus`): `success` only on a finished run on the
- * head. From a complete read it also writes a changed blocking plan, such as `error` over a
+ * The status follows the sweep's rules (`toNextSweptStatus`): `success` only when the marker names a finished run on this
+ * head and base branch, into the default branch or one of `StatusBranches`. From a complete read it also writes a changed blocking plan, such as `error` over a
  * `failure` once a cleared wait leaves an unfinished run, or a new bug count; under a marker an
  * incomplete run left only a plan that blocks more (`toLoweredStatus`).
  *
@@ -77,7 +83,7 @@ export class RaiseService extends Context.Service<
 		) => Effect.Effect<RaiseFindResult, GitHubApiError, OwnedIdentities>
 		/**
 		 * Reads the pull request and judges it again; while a raise is still due, the pull request open
-		 * and the head and the status the ones it judged, writes the status and then dismisses the
+		 * and the head, the base branch and the status the ones it judged, writes the status and then dismisses the
 		 * change requests it judged stale (`ReviewDismissService.liftRequests`).
 		 */
 		readonly raise: (
@@ -98,10 +104,11 @@ export const RaiseServiceLive = Layer.effect(
 
 		/** What to write on `head`; nothing when nothing would change. */
 		const judge = Effect.fn('RaiseService.judge')(function* (
-			pullNumber: number,
-			head: string,
+			pull: Pick<OpenPullRequest, 'number' | 'head' | 'base'>,
 			allow: readonly string[]
 		) {
+			const pullNumber = pull.number
+			const head = pull.head.sha
 			const { current } = yield* OwnedIdentities
 			const previous = yield* github.getStatus(head)
 			// Reviews before the threads: a change request posted after this read is never lifted.
@@ -111,17 +118,32 @@ export const RaiseServiceLive = Layer.effect(
 			// With no change request and no status to turn green, nothing else is read.
 			if (!requested && (!previous || previous.state === 'success'))
 				return { stale: [] } satisfies RaiseJudgment
-			const state = yield* pulls.read({ pullNumber, head, reviews, allow })
+			const state = yield* pulls.read({
+				pullNumber,
+				head,
+				baseBranch: pull.base.ref,
+				reviews,
+				allow,
+			})
 			if (state.kind === 'duplicate')
 				return { stale: [], full: true } satisfies RaiseJudgment
 			if (!previous)
 				return { stale: state.stale, full: true } satisfies RaiseJudgment
-			const planned = toNextSweptStatus(
+			const standing = toBranchStatus(
 				toSweptStanding(previous, state.bugs, state.finished, state.uncleared),
-				previous,
-				state.unfinished,
-				yield* getIncompleteLists
+				yield* isStatusBranch(pull.base)
 			)
+			// With no marker that says so, "finished" is read from the status, which another pull request
+			// with this head may have set. That keeps a status; it never raises one.
+			const planned =
+				standing.state === 'success' && state.finished !== true
+					? undefined
+					: toNextSweptStatus(
+							standing,
+							previous,
+							state.unfinished,
+							yield* getIncompleteLists
+						)
 			// Under the group a complete read writes any plan that changed the status; a marker an
 			// incomplete run left may miss what set it, so then only one that blocks more.
 			const status = state.unfinished
@@ -174,11 +196,7 @@ export const RaiseServiceLive = Layer.effect(
 				}))
 				const judged = yield* Effect.result(
 					Effect.gen(function* () {
-						const judgment: RaiseJudgment = yield* judge(
-							pr.number,
-							pr.head.sha,
-							allow
-						)
+						const judgment: RaiseJudgment = yield* judge(pr, allow)
 						return {
 							due: !(yield* isReadIncomplete) && isDue(judgment),
 							full: judgment.full === true,
@@ -246,27 +264,27 @@ export const RaiseServiceLive = Layer.effect(
 		})
 
 		/**
-		 * Dismisses `stale` unless the pull request closed or its head moved since the judgment: the
-		 * dismissal acts on the pull request, not on the judged head.
+		 * Dismisses `stale` unless the pull request closed or its head or base branch moved since the
+		 * judgment: the dismissal acts on the pull request, not on what was judged.
 		 */
 		const lift = Effect.fn('RaiseService.lift')(function* (
-			pullNumber: number,
-			head: string,
+			judged: PullRequest,
 			stale: readonly number[]
 		) {
+			const pullNumber = judged.number
 			if (stale.length === 0)
 				return { gate: 'open', dismissal: NO_DISMISSAL } satisfies LiftResult
 			const pr = yield* api.getPullRequest(pullNumber)
 			if (pr.state !== 'open')
 				return { gate: 'closed', dismissal: NO_DISMISSAL } satisfies LiftResult
-			if (pr.head.sha !== head)
+			if (!isSamePull(pr, judged))
 				return { gate: 'moved', dismissal: NO_DISMISSAL } satisfies LiftResult
 			return {
 				gate: 'open',
 				dismissal: yield* dismissals.liftRequests(
 					pullNumber,
 					stale,
-					toClearedMessage(head)
+					toClearedMessage(judged.head.sha)
 				),
 			} satisfies LiftResult
 		})
@@ -282,7 +300,7 @@ export const RaiseServiceLive = Layer.effect(
 					dismissal: NO_DISMISSAL,
 				} satisfies RaiseResult
 			const head = pr.head.sha
-			const judgment: RaiseJudgment = yield* judge(pullNumber, head, allow)
+			const judgment: RaiseJudgment = yield* judge(pr, allow)
 			const kept = (outcome: RaiseOutcome): RaiseResult => ({
 				outcome,
 				head,
@@ -294,7 +312,7 @@ export const RaiseServiceLive = Layer.effect(
 			// the sweep or a person wrote since the judgment keeps everything.
 			const latest = yield* api.getPullRequest(pullNumber)
 			if (latest.state !== 'open') return kept('closed')
-			if (latest.head.sha !== head) return kept('moved')
+			if (!isSamePull(latest, pr)) return kept('moved')
 			if ((yield* github.getStatus(head))?.id !== judgment.previous?.id)
 				return kept('changed')
 			const { status, stale } = judgment
@@ -307,7 +325,7 @@ export const RaiseServiceLive = Layer.effect(
 						)
 					)
 				: {}
-			const lifted = yield* lift(pullNumber, head, stale)
+			const lifted = yield* lift(pr, stale)
 			return {
 				outcome: getWriteOutcome(written, lifted),
 				head,

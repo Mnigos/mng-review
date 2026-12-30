@@ -92,6 +92,7 @@ export function formatReplyAnswer(
 			action: decision.action,
 			commit: links.head,
 			reply,
+			...(links.base === undefined ? {} : { base: links.base }),
 			...answers,
 			...(unsettled ? { unsettled: true } : {}),
 		}),

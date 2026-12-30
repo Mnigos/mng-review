@@ -187,6 +187,7 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 						status: 'authorized',
 						pullNumber: pr.number,
 						base: pr.base.sha,
+						baseRef: pr.base.ref,
 						head: pr.head.sha,
 					})
 					expect(fixture.fake.reads).toContain('getCollaboratorRole:author-a')
@@ -408,6 +409,7 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 							status: 'authorized',
 							pullNumber: pr.number,
 							base: pr.base.sha,
+							baseRef: pr.base.ref,
 							head: pr.head.sha,
 							...expected,
 						})
@@ -434,6 +436,7 @@ layer(APP_MODE_OWNED)('CommandAuthorizeService', test => {
 							status: 'authorized',
 							pullNumber: pr.number,
 							base,
+							baseRef: pr.base.ref,
 							head,
 						})
 						expect(fixture.fake.writes).toEqual([])

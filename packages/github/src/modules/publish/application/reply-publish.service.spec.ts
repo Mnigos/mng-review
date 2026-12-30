@@ -19,7 +19,7 @@ import {
 import {
 	ACCEPTING_RULES,
 	summaryReview,
-	SUMMARY_MARKER,
+	SUMMARY_MARKER as LEGACY_MARKER,
 	RULES,
 	TOKEN_MODE_OWNED,
 	threadReply,
@@ -54,6 +54,8 @@ import {
 	type ReplyPublishInput,
 } from './reply-publish.service'
 import { SummaryReviewServiceLive } from './summary-review.service'
+
+const SUMMARY_MARKER = { ...LEGACY_MARKER, base: 'main' } as const
 
 const RESOLVED = {
 	action: 'resolved',
@@ -112,6 +114,7 @@ function setup() {
 	)
 	const input = {
 		pullNumber: 17,
+		baseBranch: 'main',
 		head,
 		engineCommit: 'engine',
 		rules: ACCEPTING_RULES,

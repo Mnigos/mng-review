@@ -1,11 +1,11 @@
 import { type Rules, RulesService } from '@mng-review/engine'
 import {
-	type CommandRun,
 	type DismissalOutcome,
 	getAnsweredOpenThreads,
 	GitHubConfig,
 	provideListCompleteness,
 	provideOwnedIdentities,
+	provideStatusBranches,
 	type PublishIncompleteError,
 	type PublishResult,
 	PublishService,
@@ -24,7 +24,6 @@ import type {
 	OutcomeFile,
 	OutcomeReplies,
 } from '../infrastructure/outcome-file.schema'
-import type { RiskRunSettings } from '../infrastructure/risk-run.config'
 import {
 	getConverseReplies,
 	isUnpublished,
@@ -34,36 +33,11 @@ import {
 	toRulesReason,
 	toStatusWriteError,
 } from './publish-report.helper'
+import type { PublishContext } from './publish-run.types'
 import { getRiskGate, getSettingsGate, type RiskGate } from './risk-gate.helper'
 import { type RiskReport, RiskRunService } from './risk-run.service'
 import { getGateReason } from './run-gate.helper'
-import type { PullRequestEvent } from './shadow-run.types'
-
-/**
- * What publishing trusts besides the outcome file: which engine posts, named in every marker, and
- * the pull request and head from the runner and the event, which the file's binding was checked
- * against.
- */
-export interface PublishContext {
-	readonly engineCommit: string | undefined
-	readonly pullNumber: number
-	readonly head: string
-	/**
-	 * The pull request as this job's own event payload gives it, or for a command as read again
-	 * from the API, for the base rules' gates.
-	 */
-	readonly event: Pick<PullRequestEvent, 'action' | 'pr'>
-	/** Set for a command run, from the job's trusted context; never from the outcome file. */
-	readonly command?: CommandRun
-	/** A reply schedule run, from the job's trusted trigger: only a replied outcome publishes. */
-	readonly converse?: boolean
-	/** The app's environment and the default branch; without them nothing is rated. */
-	readonly risk?: RiskRunSettings
-	/** The workflow run id; with a rating, every answer names the comments it handled. */
-	readonly run?: number
-	/** A dispatched converse's reply, answered in a resolved thread too. */
-	readonly held?: number
-}
+import { readStatusBranches } from './status-branches.helper'
 
 /** A failure after the rules loaded, which the report says and the rating may fail on. */
 type PublishFailure = SummaryWriteError | PublishIncompleteError
@@ -197,6 +171,7 @@ export const PublishRunServiceLive = Layer.effect(
 					pullNumber: context.pullNumber,
 					head: context.head,
 					engineCommit: context.engineCommit,
+					baseBranch: context.baseBranch,
 					rules,
 					...toAnswerTarget(context, rules),
 					replies: {
@@ -283,6 +258,7 @@ export const PublishRunServiceLive = Layer.effect(
 							report: placed,
 							rules,
 							head: context.head,
+							baseBranch: context.baseBranch,
 							engineCommit: context.engineCommit,
 							...(context.command ? { command: context.command } : {}),
 							...(recheck
@@ -309,6 +285,8 @@ export const PublishRunServiceLive = Layer.effect(
 								statuses
 									.report({
 										head: context.head,
+										pullNumber: context.pullNumber,
+										baseBranch: context.baseBranch,
 										report: placed,
 										verdict: result.verdict,
 										openBugs: result.openBugs,
@@ -390,6 +368,7 @@ export const PublishRunServiceLive = Layer.effect(
 				: publish(outcome, context, rules)
 			return yield* publishing.pipe(
 				provideListCompleteness(rules.config.risk.enabled),
+				provideStatusBranches(yield* readStatusBranches(rulesService, context)),
 				Effect.catch(error => Effect.succeed(toFailed(error.message, gate)))
 			)
 		})

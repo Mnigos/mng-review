@@ -25,7 +25,7 @@ const PULL = {
 	base: {
 		sha: 'a'.repeat(40),
 		ref: 'main',
-		repo: { full_name: 'example/project' },
+		repo: { full_name: 'example/project', default_branch: 'main' },
 	},
 	head: { sha: 'b'.repeat(40), repo: { full_name: 'example/project' } },
 	draft: false,

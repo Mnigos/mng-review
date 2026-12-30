@@ -24,7 +24,7 @@ import {
 import type { SummaryMarker } from './publish-marker.schema'
 import { CLOSING_ACTIONS } from './publish.constants'
 import type { BotThread, OwnerWaits } from './publish.types'
-import type { MarkedRun } from './summary-marker.helper'
+import { isOtherBase, type MarkedRun } from './summary-marker.helper'
 
 /** The status GitHub answers when it refuses a comment's place, such as a line outside the diff. */
 const UNPROCESSABLE_STATUS = 422
@@ -113,11 +113,14 @@ export function getOwnerWaiting(
 /**
  * The head named by the thread's latest comment when that is an owned bot's `resolved` or `accepted`
  * reply, or `undefined`. An answer whose marker names no full SHA closes the thread all the same.
+ * One decided on another base branch than `base` closes nothing here: it followed that branch's
+ * rules, which may accept what this one sends to the owner. An answer older than its `base` closes.
  */
 function getClosingCommit(
 	thread: Pick<ReviewThread, 'comments'>,
 	latest: ThreadComment | undefined,
-	owned: readonly BotIdentity[]
+	owned: readonly BotIdentity[],
+	base: string | undefined
 ): string | undefined {
 	if (
 		thread.comments.totalCount <= 1 ||
@@ -127,6 +130,7 @@ function getClosingCommit(
 		return undefined
 	const marker = parseReplyMarker(latest.body)
 	if (!(marker && CLOSING_ACTIONS.has(marker.action))) return undefined
+	if (isOtherBase(marker, base)) return undefined
 	return marker.commit
 }
 
@@ -152,11 +156,13 @@ function toLatestFields(
  * The bot's thread with its marker, or `undefined` for anyone else's thread, an edited one or an
  * unmarked one. A thread whose latest comment is a `resolved` or `accepted` reply of any owned
  * identity counts as resolved: the bot's tokens cannot resolve threads (GitHub asks for
- * `contents: write`).
+ * `contents: write`). With `base`, the pull request's base branch, only a reply decided on that
+ * branch does; a reader that only looks for replies leaves it out.
  */
 export function toBotThread(
 	thread: ReviewThread,
-	owned: readonly BotIdentity[]
+	owned: readonly BotIdentity[],
+	base?: string
 ): BotThread | undefined {
 	const [first] = thread.comments.nodes
 	if (!first || !isBotComment(first, owned)) return undefined
@@ -165,7 +171,7 @@ export function toBotThread(
 	const onFile = thread.subjectType === 'FILE'
 	const recent = thread.latest?.nodes ?? []
 	const latest = recent.at(-1)
-	const closing = getClosingCommit(thread, latest, owned)
+	const closing = getClosingCommit(thread, latest, owned, base)
 	const closedByBot = closing !== undefined
 	return {
 		id: thread.id,
@@ -281,15 +287,34 @@ export function getStandingVerdict(
 	return finished ? 'ready' : 'incomplete'
 }
 
+/**
+ * Whether the summary marker's last full review is known to have finished on this head and base
+ * branch. A review against another base ran under other rules over another diff, and a marker older
+ * than its `base` does not say, so neither ever backs a `success` or a cleared change request.
+ */
+export function isFinishedOn(
+	marker: Pick<SummaryMarker, 'finished' | 'head' | 'base'> | undefined,
+	head: string,
+	base: string | undefined
+): boolean {
+	return (
+		marker?.finished === true &&
+		marker.head === head &&
+		marker.base !== undefined &&
+		marker.base === base
+	)
+}
+
 /** The open bugs, finished flag and verdict of the summary's head after a reply-only run. */
 export function toReplyStanding(
 	marker: SummaryMarker,
 	head: string,
-	threadBugs: number
+	threadBugs: number,
+	base: string | undefined
 ) {
 	const onHead = marker.head === head
 	const openBugs = threadBugs + (onHead ? (marker.unthreadedBugs ?? 0) : 0)
-	const finished = marker.finished === true && onHead
+	const finished = isFinishedOn(marker, head, base)
 	const waiting = marker.needsOwner?.length ?? 0
 	return {
 		openBugs,
@@ -312,14 +337,15 @@ export function isFinished(report: ReviewReport): boolean {
 
 /**
  * True when a full review finished on the run's head: this run when it stands for one, or for a
- * partial run the last full review when it was on the same head. `marker` is the summary marker
- * the run builds on or wrote; a partial run keeps its head and finished flag as they were.
+ * partial run the last full review when it was on the same head and base branch (`isFinishedOn`).
+ * `marker` is the summary marker the run builds on or wrote; a partial run keeps its head, base and
+ * finished flag as they were.
  */
 export function isFullReview(
 	report: ReviewReport,
-	marker: Pick<SummaryMarker, 'finished' | 'head'> | undefined,
+	marker: Pick<SummaryMarker, 'finished' | 'head' | 'base'> | undefined,
 	run: MarkedRun
 ): boolean {
 	if (!run.partial) return isFinished(report)
-	return marker?.finished === true && marker.head === run.head
+	return isFinishedOn(marker, run.head, run.base)
 }

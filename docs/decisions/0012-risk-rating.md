@@ -38,6 +38,8 @@ A repository can let a merge tool merge low-risk pull requests without the owner
 - A `failed` outcome (the review leg failed) publishes nothing, so a failed `review` rerun over a granted head leaves the old grant on it, where the design's run-kind table writes `error`. The review job exits 1, so the run concludes `failure` and the merge tool's run hold keeps the head unmergeable until a newer app status.
 - The cleanup is its own mode, `risk-cleanup`, so a failed or cancelled publish step still gets step 1's `error` written again. It needs the publish step's `risk-description` output; without it the cleanup only removes the label.
 
+- The rating still counts a thread the bot closed on another base branch as closed, where the `MNG Review` status counts it open again (ADR 0008). A move from a lenient branch could therefore leave such a bug out of the level. The workflows do not rate yet; the rating's thread reads must take the base branch before they do.
+
 ## Rollout requirements
 
 Before a repository turns the rating on, its workflows and the merge tool must meet these; the code cannot check them.

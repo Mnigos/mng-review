@@ -149,17 +149,20 @@ export function stepFixture(
 			)
 		)
 	)
-	const publishRunLayer = PublishRunServiceLive.pipe(
-		Layer.provide(
-			Layer.mergeAll(
-				publisherLayer,
-				StatusReportServiceLive.pipe(Layer.provide(status.layer)),
-				rulesLayer,
-				riskLayer
-			)
-		),
-		Layer.merge(api.api)
-	)
+	const publishWithRules = (rulesSource: Layer.Layer<RulesService>) =>
+		PublishRunServiceLive.pipe(
+			Layer.provide(
+				Layer.mergeAll(
+					publisherLayer,
+					StatusReportServiceLive.pipe(
+						Layer.provide(Layer.merge(status.layer, api.api))
+					),
+					rulesSource,
+					riskLayer
+				)
+			),
+			Layer.merge(api.api)
+		)
 	return {
 		repo,
 		base,
@@ -175,6 +178,7 @@ export function stepFixture(
 		api,
 		status,
 		publisherLayer,
-		publishRunLayer,
+		publishRunLayer: publishWithRules(rulesLayer),
+		publishWithRules,
 	}
 }

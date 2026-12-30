@@ -39,6 +39,7 @@ export function getSweepChecks(
 	const event = toCommandEvent(pr, {
 		pullNumber: pr.number,
 		base: pr.base.sha,
+		baseRef: pr.base.ref,
 		head: pr.head.sha,
 		depth: undefined,
 		agent: undefined,

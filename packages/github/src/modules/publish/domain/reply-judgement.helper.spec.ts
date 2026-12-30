@@ -9,13 +9,14 @@ const INPUT = {
 		cleared: new Set(['cleared']),
 	},
 	head: 'head',
+	baseBranch: 'main',
 	threadBugs: 0,
 } as const
 
 describe('toReplyJudgement', () => {
 	test('a complete run stores the waits an owner did not clear and judges the held one too', () => {
 		const judgement = toReplyJudgement(
-			{ ...SUMMARY_MARKER, head: 'head', finished: true },
+			{ ...SUMMARY_MARKER, head: 'head', base: 'main', finished: true },
 			false,
 			INPUT
 		)
@@ -30,7 +31,7 @@ describe('toReplyJudgement', () => {
 	test('an incomplete run clears no wait', () => {
 		expect(
 			toReplyJudgement(
-				{ ...SUMMARY_MARKER, head: 'head', finished: true },
+				{ ...SUMMARY_MARKER, head: 'head', base: 'main', finished: true },
 				true,
 				INPUT
 			).marker.needsOwner

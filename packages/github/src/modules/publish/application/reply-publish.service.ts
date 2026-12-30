@@ -59,6 +59,8 @@ import {
 
 /** A reply-only run to publish: the review's decisions and the rules at the base commit. */
 export interface ReplyPublishInput extends PublishTarget {
+	/** The base branch the replies were decided against; a pull request into another by now counts as moved. */
+	readonly baseBranch: string
 	readonly rules: Rules
 	readonly replies: PublishReplies
 }
@@ -70,7 +72,10 @@ export interface ReplyPublishResult {
 	readonly event: ReviewEvent
 	/** Stale owned change requests and approvals dismissed after the write, and those that failed. */
 	readonly dismissal: DismissalOutcome
-	/** The run's own review was dismissed after a push landed right after the write; unset is `false`. */
+	/**
+	 * The run's own review was dismissed: a push or a new base branch landed right after the write;
+	 * unset is `false`.
+	 */
 	readonly outlived?: boolean
 	readonly openBugs: number
 	/**
@@ -138,7 +143,7 @@ export const ReplyPublishServiceLive = Layer.effect(
 		) {
 			const { pullNumber } = input
 			const links = toBlobLinks(config, input)
-			const first = yield* reads.readAll(pullNumber)
+			const first = yield* reads.readAll(pullNumber, input.baseBranch)
 			const found = first.threads
 			const { current, identities } = yield* OwnedIdentities
 			// A failed whole-thread read holds every longer owner thread for this run only.
@@ -183,7 +188,7 @@ export const ReplyPublishServiceLive = Layer.effect(
 			)
 			const unsettled = yield* conversation.settle(first.raw, answered)
 			// A failed reread keeps the first read and this run's closes; non-closing answers reopen.
-			const second = yield* reads.readAll(pullNumber).pipe(
+			const second = yield* reads.readAll(pullNumber, input.baseBranch).pipe(
 				Effect.map(read => ({ ...read, reread: true })),
 				Effect.orElseSucceed(() => ({ ...first, reread: false }))
 			)
@@ -228,11 +233,17 @@ export const ReplyPublishServiceLive = Layer.effect(
 				.pipe(Effect.orElseSucceed(() => undefined))
 			const authored = pr?.user?.login.toLowerCase() === current.restLogin
 			// What the render judges of the summary's marker, which a failed write sets the status from.
-			const judged = { waits: stores, head: input.head, threadBugs }
+			const judged = {
+				waits: stores,
+				head: input.head,
+				baseBranch: input.baseBranch,
+				threadBugs,
+			}
 			const rendered: { judgement?: ReplyJudgement } = {}
 			const written = yield* summaries
 				.write(pullNumber, {
 					head: input.head,
+					baseBranch: input.baseBranch,
 					render: (prior, _inline, _moved, incomplete) => {
 						const judgement = toReplyJudgement(
 							prior?.marker,
@@ -255,7 +266,10 @@ export const ReplyPublishServiceLive = Layer.effect(
 							verdict: standing.verdict,
 							openBugs: standing.openBugs,
 							current: onCurrent,
-							onHead: onCurrent && marker.head === input.head,
+							onHead:
+								onCurrent &&
+								marker.head === input.head &&
+								marker.base === input.baseBranch,
 							failed: marker.failed === true || !second.reread,
 							authored,
 						} as const
@@ -284,6 +298,7 @@ export const ReplyPublishServiceLive = Layer.effect(
 							yield* failures.failClosed({
 								pullNumber,
 								head: input.head,
+								baseBranch: input.baseBranch,
 								openBugs: threadBugs,
 								before: incomplete ? 0 : stored.length,
 								after: update.added.length,
@@ -299,7 +314,12 @@ export const ReplyPublishServiceLive = Layer.effect(
 			const incompleteRead = yield* isReadIncomplete
 			const afterWrite = toWaits(incompleteRead)
 			const judging = toJudgedMarker(written.marker, afterWrite.held)
-			const standing = toReplyStanding(judging, input.head, threadBugs)
+			const standing = toReplyStanding(
+				judging,
+				input.head,
+				threadBugs,
+				input.baseBranch
+			)
 			const owner = judging.needsOwner?.length ?? 0
 			// A marker an incomplete write left may miss what set the head's status: only a block writes over it.
 			const status = yield* (
@@ -307,7 +327,7 @@ export const ReplyPublishServiceLive = Layer.effect(
 					? statuses.setIncompleteMarkerStatus
 					: statuses.setVerdictStatus
 			)(
-				input.head,
+				input,
 				toCommitStatus(standing.verdict, standing.openBugs, standing.finished)
 			)
 			// The label outlives the run, so held threads never set it, and an incomplete run never

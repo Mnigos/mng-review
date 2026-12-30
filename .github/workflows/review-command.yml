@@ -99,6 +99,7 @@ jobs:
       authorized: ${{ steps.authorize.outputs.authorized }}
       pull_number: ${{ steps.authorize.outputs.pull_number }}
       base_sha: ${{ steps.authorize.outputs.base_sha }}
+      base_ref: ${{ steps.authorize.outputs.base_ref }}
       head_sha: ${{ steps.authorize.outputs.head_sha }}
       depth: ${{ steps.authorize.outputs.depth }}
       agent: ${{ steps.authorize.outputs.agent }}
@@ -206,6 +207,7 @@ jobs:
           MNG_REVIEW_REPO_DIR: ${{ github.workspace }}/repo
           MNG_REVIEW_TARGET_PR: ${{ needs.authorize.outputs.pull_number }}
           MNG_REVIEW_TARGET_BASE: ${{ needs.authorize.outputs.base_sha }}
+          MNG_REVIEW_TARGET_BASE_REF: ${{ needs.authorize.outputs.base_ref }}
           MNG_REVIEW_TARGET_HEAD: ${{ needs.authorize.outputs.head_sha }}
           MNG_REVIEW_COMMAND_DEPTH: ${{ needs.authorize.outputs.depth }}
           MNG_REVIEW_COMMAND_AGENT: ${{ needs.authorize.outputs.agent }}
@@ -271,6 +273,7 @@ jobs:
           app-slug: ${{ inputs.app-slug }}
           target-pr: ${{ needs.authorize.outputs.pull_number }}
           target-base: ${{ needs.authorize.outputs.base_sha }}
+          target-base-ref: ${{ needs.authorize.outputs.base_ref }}
           target-head: ${{ needs.authorize.outputs.head_sha }}
           command-depth: ${{ needs.authorize.outputs.depth }}
           command-agent: ${{ needs.authorize.outputs.agent }}
@@ -368,6 +371,7 @@ jobs:
           trigger: command
           target-pr: ${{ needs.authorize.outputs.pull_number }}
           target-base: ${{ needs.authorize.outputs.base_sha }}
+          target-base-ref: ${{ needs.authorize.outputs.base_ref }}
           target-head: ${{ needs.authorize.outputs.head_sha }}
           command-depth: ${{ needs.authorize.outputs.depth }}
           command-agent: ${{ needs.authorize.outputs.agent }}

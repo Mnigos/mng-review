@@ -197,17 +197,38 @@ layer(FileSystemLayer)('prepare app identity from base rules', test => {
 })
 
 layer(FileSystemLayer)('prepare command target', test => {
-	for (const moved of [true, false])
+	for (const [scenario, reason] of [
+		[
+			'new head',
+			'the pull request has a new head since the command; comment again to review it',
+		],
+		[
+			'retargeted',
+			'the pull request moved to another base branch since the command; comment again to review it',
+		],
+		[
+			'missing base ref',
+			'the pull request moved to another base branch since the command; comment again to review it',
+		],
+		['unchanged', undefined],
+	] as const)
 		test.effect(
-			`reads the pull request again and moved=${moved} controls readiness beyond the push cap`,
+			`reads the pull request again and ${scenario} controls readiness beyond the push cap`,
 			() =>
 				Effect.gen(function* () {
 					const fixture = stepFixture()
 					const pr = fixture.api.command.pullRequest
 					fixture.api.command.pullRequest = {
 						...pr,
-						base: { ...pr.base, sha: fixture.base },
-						head: { ...pr.head, sha: moved ? 'c'.repeat(40) : fixture.head },
+						base: {
+							...pr.base,
+							sha: fixture.base,
+							ref: scenario === 'retargeted' ? 'develop' : 'main',
+						},
+						head: {
+							...pr.head,
+							sha: scenario === 'new head' ? 'c'.repeat(40) : fixture.head,
+						},
 					}
 					fixture.api.comments.push(
 						appSummary(
@@ -215,6 +236,7 @@ layer(FileSystemLayer)('prepare command target', test => {
 								...SUMMARY_MARKER,
 								runs: fixture.rules.config.limits.max_runs_per_pr,
 								head: fixture.base,
+								base: 'main',
 							},
 							{ author: { __typename: 'Bot', login: 'github-actions' } }
 						)
@@ -231,6 +253,9 @@ layer(FileSystemLayer)('prepare command target', test => {
 								MNG_REVIEW_TRIGGER: 'command',
 								MNG_REVIEW_TARGET_PR: '17',
 								MNG_REVIEW_TARGET_BASE: fixture.base,
+								...(scenario === 'missing base ref'
+									? {}
+									: { MNG_REVIEW_TARGET_BASE_REF: 'main' }),
 								MNG_REVIEW_TARGET_HEAD: fixture.head,
 								MNG_REVIEW_COMMAND_DEPTH: 'quick',
 							})
@@ -241,13 +266,8 @@ layer(FileSystemLayer)('prepare command target', test => {
 						yield* fs.readFileString(fixture.paths.prepared)
 					)
 					expect(prepared).toMatchObject(
-						moved
+						reason === undefined
 							? {
-									status: 'skipped',
-									reason:
-										'the pull request has a new head since the command; comment again to review it',
-								}
-							: {
 									status: 'ready',
 									event: {
 										number: 17,
@@ -255,14 +275,21 @@ layer(FileSystemLayer)('prepare command target', test => {
 										headSha: fixture.head,
 										pr: { trigger: 'manual', depth: 'quick' },
 									},
-									prior: { runs: fixture.rules.config.limits.max_runs_per_pr },
+									prior: {
+										runs: fixture.rules.config.limits.max_runs_per_pr,
+										head: fixture.base,
+										base: 'main',
+									},
 								}
+							: { status: 'skipped', reason }
 					)
 					expect(yield* fs.readFileString(fixture.paths.output)).toBe(
-						`ready=${!moved}\n`
+						`ready=${reason === undefined}\n`
 					)
 					expect(fixture.api.reads).toEqual(['getPullRequest:17'])
-					expect(fixture.loads).toEqual(moved ? [] : [fixture.base])
+					expect(fixture.loads).toEqual(
+						reason === undefined ? [fixture.base] : []
+					)
 					expect(fixture.api.writes).toEqual([])
 				})
 		)

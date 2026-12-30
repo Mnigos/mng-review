@@ -1,15 +1,18 @@
 import type { ReviewReport } from '@mng-review/engine'
 import { Context, Effect, Layer, Result } from 'effect'
+import { GitHubApiService } from '../../../platform/github-api.service'
 import { GitHubStatusService } from '../../../platform/github-status.service'
 import {
 	getIncompleteLists,
 	isReadIncomplete,
 } from '../../../platform/list-completeness.context'
 import type { OwnedIdentities } from '../../../platform/owned-identities.context'
+import { isStatusBranch } from '../../../platform/status-branches.context'
 import { getAgentReport } from '../../publish/presentation/summary-agents.formatter'
 import type { Verdict } from '../../publish/presentation/summary-comment.formatter'
 import {
 	type CommitStatusText,
+	toBranchStatus,
 	toCommitStatus,
 	toIncompleteMarkerStatus,
 	toIncompleteStatus,
@@ -21,9 +24,16 @@ import {
 	toCheckName,
 } from '../presentation/check-run.formatter'
 
-/** One run's outcome on its head commit. */
-export interface StatusReportInput {
+/** The head a status goes on, and the pull request and base branch its verdict is about. */
+export interface StatusTarget {
 	readonly head: string
+	readonly pullNumber: number
+	/** The base branch the verdict was judged against. */
+	readonly baseBranch: string
+}
+
+/** One run's outcome on its head commit. */
+export interface StatusReportInput extends StatusTarget {
 	readonly report: ReviewReport
 	readonly verdict: Verdict
 	readonly openBugs: number
@@ -59,7 +69,9 @@ export interface VerdictStatusWrite {
  * out, never fatal. Once a list read of the run left a node out (`isReadIncomplete`), no check
  * run and no status is `success` (`toIncompleteStatus`). While the run's summary marker keeps the
  * hold an incomplete write left (`held`), a status that does not block lowers no `failure`
- * (`setIncompleteMarkerStatus`).
+ * (`setIncompleteMarkerStatus`). Right before a `success` it reads the pull request again: only one
+ * still into the judged base branch, and into the default branch or one of `StatusBranches`, gets it;
+ * any other, or a failed read, gets `OTHER_BRANCH_STATUS`.
  */
 export class StatusReportService extends Context.Service<
 	StatusReportService,
@@ -74,7 +86,7 @@ export class StatusReportService extends Context.Service<
 		 * or did not finish is written without the read.
 		 */
 		readonly setVerdictStatus: (
-			head: string,
+			target: StatusTarget,
 			next: CommitStatusText
 		) => Effect.Effect<VerdictStatusWrite, never, OwnedIdentities>
 		/**
@@ -84,7 +96,7 @@ export class StatusReportService extends Context.Service<
 		 * nothing, since that status may be a `failure`; the result is `unread` and logged.
 		 */
 		readonly setIncompleteMarkerStatus: (
-			head: string,
+			target: StatusTarget,
 			next: CommitStatusText
 		) => Effect.Effect<VerdictStatusWrite, never, OwnedIdentities>
 		/** Sets `error` on a head the review could not run on; `false` when the write failed. */
@@ -100,7 +112,19 @@ export class StatusReportService extends Context.Service<
 export const StatusReportServiceLive = Layer.effect(
 	StatusReportService,
 	Effect.gen(function* () {
+		const api = yield* GitHubApiService
 		const github = yield* GitHubStatusService
+
+		/** Whether the pull request is still into the judged base branch and that one may turn it green. */
+		const isAllowed = Effect.fn('StatusReportService.isAllowed')(function* (
+			target: StatusTarget
+		) {
+			const pr = yield* api
+				.getPullRequest(target.pullNumber)
+				.pipe(Effect.orElseSucceed(() => undefined))
+			if (pr?.base.ref !== target.baseBranch) return false
+			return yield* isStatusBranch(pr.base)
+		})
 
 		/** Writes `text` on `head`; a failed write is not `set`. */
 		const writeStatus = (head: string, text: CommitStatusText) =>
@@ -110,10 +134,15 @@ export const StatusReportServiceLive = Layer.effect(
 			)
 
 		const setVerdictStatus = Effect.fn('StatusReportService.setVerdictStatus')(
-			function* (head: string, next: CommitStatusText) {
+			function* (target: StatusTarget, next: CommitStatusText) {
+				const { head } = target
 				const lists = yield* getIncompleteLists
-				if (lists.length === 0 || next.state !== 'success')
-					return yield* writeStatus(head, next)
+				if (next.state !== 'success') return yield* writeStatus(head, next)
+				if (lists.length === 0)
+					return yield* writeStatus(
+						head,
+						toBranchStatus(next, yield* isAllowed(target))
+					)
 				// A thread the run could not see may block, so the head's own status decides a success.
 				const previous = yield* Effect.result(github.getStatus(head))
 				if (Result.isFailure(previous)) {
@@ -130,8 +159,9 @@ export const StatusReportServiceLive = Layer.effect(
 
 		const setIncompleteMarkerStatus = Effect.fn(
 			'StatusReportService.setIncompleteMarkerStatus'
-		)(function* (head: string, next: CommitStatusText) {
-			if (next.state === 'failure') return yield* setVerdictStatus(head, next)
+		)(function* (target: StatusTarget, next: CommitStatusText) {
+			const { head } = target
+			if (next.state === 'failure') return yield* setVerdictStatus(target, next)
 			const previous = yield* Effect.result(github.getStatus(head))
 			if (Result.isFailure(previous)) {
 				yield* Effect.logWarning(
@@ -141,7 +171,7 @@ export const StatusReportServiceLive = Layer.effect(
 			}
 			const text = toIncompleteMarkerStatus(next, previous.success)
 			if (!text) return { set: true } satisfies VerdictStatusWrite
-			return yield* setVerdictStatus(head, text)
+			return yield* setVerdictStatus(target, text)
 		})
 
 		const report = Effect.fn('StatusReportService.report')(function* (
@@ -186,7 +216,7 @@ export const StatusReportServiceLive = Layer.effect(
 				? setIncompleteMarkerStatus
 				: setVerdictStatus
 			const status = yield* setStatus(
-				input.head,
+				input,
 				toCommitStatus(input.verdict, input.openBugs, input.finished)
 			)
 			return {

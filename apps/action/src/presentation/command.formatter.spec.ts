@@ -24,6 +24,7 @@ describe('authorization output', () => {
 					status: 'authorized',
 					pullNumber: 17,
 					base: 'base-sha',
+					baseRef: 'develop',
 					head: 'head-sha',
 					...request,
 				})
@@ -31,6 +32,7 @@ describe('authorization output', () => {
 				authorized: 'true',
 				pull_number: '17',
 				base_sha: 'base-sha',
+				base_ref: 'develop',
 				head_sha: 'head-sha',
 				depth: '',
 				agent: '',
@@ -72,6 +74,7 @@ describe('authorization output', () => {
 			status: 'authorized',
 			pullNumber: 17,
 			base: 'base',
+			baseRef: 'main',
 			head: 'head',
 			...request,
 		} as const

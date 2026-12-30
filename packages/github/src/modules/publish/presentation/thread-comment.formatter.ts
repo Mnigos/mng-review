@@ -31,12 +31,15 @@ export interface BlobLinks {
 	readonly name: string
 	readonly head: string
 	readonly engineCommit: string | undefined
+	/** The base branch the run judges against, which the marker of each answer names. */
+	readonly base?: string
 }
 
 /** Where the repository is and the commits a publish call is about. */
 export interface LinkTarget {
 	readonly head: string
 	readonly engineCommit: string | undefined
+	readonly baseBranch?: string
 }
 
 /** Links to the configured repository at the target's head. */
@@ -50,6 +53,7 @@ export function toBlobLinks(
 		name: repository.name,
 		head: target.head,
 		engineCommit: target.engineCommit,
+		...(target.baseBranch === undefined ? {} : { base: target.baseBranch }),
 	}
 }
 
@@ -174,6 +178,7 @@ export function formatResolvedReply(
 			action: 'resolved',
 			commit: links.head,
 			...(reply === undefined ? {} : { reply }),
+			...(links.base === undefined ? {} : { base: links.base }),
 			...answers,
 		}),
 	].join('\n')

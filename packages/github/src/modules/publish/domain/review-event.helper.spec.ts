@@ -282,7 +282,12 @@ describe('toDecidedSummary', () => {
 		).toStrictEqual({
 			rendered: {
 				...rendered,
-				evidence: { ...COVERED_REVIEW, onHead: false, open: true },
+				evidence: {
+					...COVERED_REVIEW,
+					onHead: false,
+					open: true,
+					intoDefault: true,
+				},
 			},
 			decision: KEEPS_COMMENT,
 		})
@@ -306,7 +311,10 @@ describe('toDecidedSummary', () => {
 				'head'
 			)
 		).toStrictEqual({
-			rendered: { ...rendered, evidence: { ...COVERED_REVIEW, open: false } },
+			rendered: {
+				...rendered,
+				evidence: { ...COVERED_REVIEW, open: false, intoDefault: true },
+			},
 			decision: KEEPS_COMMENT,
 		})
 	})
@@ -357,6 +365,7 @@ describe('toDecidedSummary after a failed read', () => {
 					...COVERED_REVIEW,
 					onHead: false,
 					open: true,
+					intoDefault: true,
 					headUnknown: true,
 				},
 			},
@@ -403,6 +412,7 @@ describe('toDecidedSummary after an incomplete list read', () => {
 						...COVERED_REVIEW,
 						verdict,
 						open: true,
+						intoDefault: true,
 						incomplete: ['reviews'],
 					},
 				},

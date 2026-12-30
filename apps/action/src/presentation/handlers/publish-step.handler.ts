@@ -16,10 +16,10 @@ import {
 	isRated,
 } from '../../application/publish-report.helper'
 import {
-	type PublishContext,
 	PublishRunService,
 	type PublishReport,
 } from '../../application/publish-run.service'
+import type { PublishContext } from '../../application/publish-run.types'
 import type { PullRequestEvent } from '../../application/shadow-run.types'
 import {
 	commandTargetConfig,
@@ -96,6 +96,7 @@ const readCommandTarget = Effect.fn('publishStep.readCommandTarget')(
 			return yield* new OutcomeFileError({ message: mismatch })
 		return {
 			event,
+			baseBranch: target.baseRef,
 			command: {
 				agentOnly: target.agent !== undefined,
 				...(target.agent === undefined ? {} : { agent: target.agent }),
@@ -121,6 +122,8 @@ const readCommandTarget = Effect.fn('publishStep.readCommandTarget')(
 /** The pull request a publish job trusts, and what started its run. */
 interface TrustedTarget extends Pick<PublishContext, 'command' | 'converse'> {
 	readonly event: PullRequestEvent
+	/** The base branch the authorize job of a command checked; unset, the event's own. */
+	readonly baseBranch?: string
 	/** Why a reply schedule run posts nothing on a pull request that changed since it was listed. */
 	readonly skipped?: string
 }
@@ -168,6 +171,7 @@ const readTrustedOutcome = Effect.fn('publishStep.readTrustedOutcome')(
 				engineCommit: env.engineCommit,
 				pullNumber: trusted.pullNumber,
 				head: trusted.headSha,
+				baseBranch: read.baseBranch ?? event.pr.target ?? '',
 				event,
 				...(command ? { command } : {}),
 				...(converse ? { converse } : {}),

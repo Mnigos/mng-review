@@ -53,10 +53,12 @@ jobs:
   review:
     name: MNG Review (shadow)
     # Only a pull request from this repository gets the job, its secrets and the tailnet; the entry
-    # skips forks and other events too.
+    # skips forks and other events too. An edit counts only when it moved the pull request to
+    # another base branch.
     if: >-
       (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ${{ inputs.runner }}
     # Names the environment for its secrets and branch rules only; no deployment is recorded.
     environment:

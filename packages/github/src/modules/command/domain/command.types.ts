@@ -34,6 +34,8 @@ export interface AuthorizedCommand {
 	readonly status: 'authorized'
 	readonly pullNumber: number
 	readonly base: string
+	/** The base branch `base` was read on. */
+	readonly baseRef: string
 	readonly head: string
 	readonly depth?: 'deep' | 'quick'
 	readonly agent?: string

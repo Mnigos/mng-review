@@ -36,6 +36,25 @@ export function toCommitStatus(
 	return { state: 'success', description: 'no open bug thread' }
 }
 
+/**
+ * The `pending` written instead of `success` on a pull request into a branch that may not turn the
+ * status green. A status sits on the commit, so a `success` earned against a branch with lenient
+ * rules would still count after the pull request moved to the default branch.
+ */
+export const OTHER_BRANCH_STATUS = {
+	state: 'pending',
+	description:
+		'no open bug thread, but not into the default branch or one in verdict.status_branches',
+} as const satisfies CommitStatusText
+
+/** `next`, with `OTHER_BRANCH_STATUS` in place of a `success` the base branch may not give. */
+export function toBranchStatus(
+	next: CommitStatusText,
+	allowed: boolean
+): CommitStatusText {
+	return next.state === 'success' && !allowed ? OTHER_BRANCH_STATUS : next
+}
+
 /** The previous status of a head, as the sweep reads it. */
 export interface PreviousStatus {
 	readonly state: string

@@ -1,6 +1,6 @@
 # ADR 0006: The workflow runs on `pull_request_target` in shadow mode
 
-**Status:** Proposed; amended 2026-12-30 (how the engine is loaded, `review-environment`)
+**Status:** Proposed; amended 2026-12-30 (how the engine is loaded, `edited`, `review-environment`)
 **Date:** 2026-11-18
 
 ## Context
@@ -9,7 +9,7 @@ Stage 3 runs the review in GitHub Actions. The review needs the endpoint URL and
 
 ## Decision
 
-- The caller triggers the reusable workflow on `pull_request_target` (`opened`, `synchronize`, `reopened`, `ready_for_review`) with `permissions: contents: read`, and owns the concurrency group, one per pull request with `cancel-in-progress: true`.
+- The caller triggers the reusable workflow on `pull_request_target` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `edited`) with `permissions: contents: read`, and owns the concurrency group, one per pull request with `cancel-in-progress: true`. An `edited` event starts the job only when it changed the base branch, since the rules and the diff come from there; the caller gives other edits a group of their own, so a new title cancels no review.
 - Only a pull request from the caller's own repository starts the job. The job checks out the caller's base commit only, with full history and without persisted credentials, and fetches the head commit's objects with the job token passed in the environment. The head is never checked out. Nothing from the caller's repository is installed, built or run; the runner downloads the engine from the called workflow's own repository at its own commit, because the workflows name their actions with the self-repository reference `$/.github/actions/<name>`, and the job installs it with `--production --ignore-scripts`. The caller's pinned SHA therefore decides the workflow and the engine together, and a private copy of this repository works once its Actions access setting allows the caller: the caller's job token could not check it out. Bun starts in the engine's directory with `--no-env-file`, so no `bunfig.toml`, `.env` or `tsconfig.json` of the caller's repository is read, and git is pointed at the caller's checkout through `MNG_REVIEW_REPO_DIR`. GitHub Enterprise Server has no such reference, so the job fails there before any step.
 - `review-environment` names the environment of the job that holds the endpoint secrets, empty by default. An environment only the default branch may use keeps the key from a workflow someone pushes to another branch, which a repository secret does not. The job sets `deployment: false`, so no review is recorded as a deployment. GitHub leaves a secret the environment lacks empty without an error, and an empty endpoint would pass as offline, so with an environment set the job fails on an empty `llm-url` or `llm-key`. GitHub creates an environment that does not exist, with no branch rule, so a mistyped name is caught only when no repository or organization secret of the same name is left; the README says to remove those.
 - GitHub takes the workflow file from the default branch for every pull request, whatever its base. `.mng/` is read from the base commit. A pull request cannot change the rules it is judged by.
