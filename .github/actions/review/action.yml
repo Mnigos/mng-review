@@ -1,10 +1,11 @@
-# The steps the entry workflows share once the base commit, the head objects and MNG Review are
-# checked out: install, prepare (publish and command mode), join the tailnet, review, upload the
+# The steps the entry workflows share once the base commit is checked out and the head objects are
+# fetched: install, prepare (publish and command mode), join the tailnet, review, upload the
 # result and, in publish, command and converse mode, the outcome for the publish job. Only
 # review.yml and the review jobs of review-publish.yml, review-command.yml and review-converse.yml
-# use it, from the engine checkout at the workflow's own commit.
+# use it, as `$/.github/actions/review`: the runner downloads this repository at the workflow's own
+# commit.
 name: MNG Review steps
-description: Installs MNG Review from this checkout, reviews the caller's change and uploads the result.
+description: Installs MNG Review from this download, reviews the caller's change and uploads the result.
 
 inputs:
   mode:
@@ -16,6 +17,12 @@ inputs:
   engine-commit:
     description: The commit of MNG Review that runs.
     required: true
+  environment:
+    description: >-
+      The job's environment, empty without one. With one, a missing endpoint secret fails the job
+      instead of reporting the reviewer offline.
+    required: false
+    default: ''
   token:
     description: >-
       The job token, read only, in publish mode; empty in shadow mode. Only the prepare step gets
@@ -87,6 +94,15 @@ outputs:
 runs:
   using: composite
   steps:
+    # GitHub leaves a secret the environment does not hold empty without an error, and an empty
+    # endpoint would pass as "reviewer offline".
+    - name: Check the environment's secrets
+      if: inputs.environment != '' && (inputs.llm-url == '' || inputs.llm-key == '')
+      shell: bash
+      run: |
+        echo "::error::review-environment is set, but llm-url or llm-key is empty. Check that the environment exists under exactly this name and holds both secrets, and pass both to the workflow by name."
+        exit 1
+
     - name: Set up Bun
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:

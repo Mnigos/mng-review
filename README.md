@@ -109,7 +109,8 @@ concurrency:
 
 jobs:
   review:
-    # Pin a full commit SHA of this repository.
+    # Pin a full commit SHA that is on this repository's main branch. GitHub does not start a
+    # workflow from a commit that is on no branch, such as one of a pull request merged by rebase.
     uses: Mnigos/mng-review/.github/workflows/review.yml@<commit-sha>
     permissions:
       contents: read
@@ -119,14 +120,17 @@ jobs:
       llm-key: ${{ secrets.MNG_REVIEW_LLM_KEY }}
 ```
 
-`pull_request_target` is safe here because the workflow and the `.mng/` rules come from the base branch and no code from the pull request is executed: the job checks out the base commit, reads the head commit with `git show` and runs only this repository's engine. It becomes unsafe if you add a step that checks out the head, installs dependencies, builds or runs scripts from the pull request, or interpolates its title, body or branch name into a shell command.
+`pull_request_target` is safe here because the workflow comes from the default branch, the `.mng/` rules come from the pull request's base commit, and no code from the pull request is executed: the job checks out the base commit, reads the head commit with `git show` and runs only this repository's engine. It becomes unsafe if you add a step that checks out the head, installs dependencies, builds or runs scripts from the pull request, or interpolates its title, body or branch name into a shell command.
 
-| Input             | Default         | Meaning                                                         |
-| ----------------- | --------------- | --------------------------------------------------------------- |
-| `runner`          | `ubuntu-latest` | Runner label for the job                                        |
-| `tailscale`       | `false`         | Join a tailnet as an ephemeral node to reach a private endpoint |
-| `tailscale-tags`  | `tag:ci`        | Tags for that node; the OAuth client must own them              |
-| `timeout-minutes` | `20`            | Job timeout                                                     |
+| Input                | Default         | Meaning                                                                                    |
+| -------------------- | --------------- | ------------------------------------------------------------------------------------------ |
+| `runner`             | `ubuntu-latest` | Runner label for the job; a self-hosted runner needs version 2.336.0 or newer              |
+| `tailscale`          | `false`         | Join a tailnet as an ephemeral node to reach a private endpoint                            |
+| `tailscale-tags`     | `tag:ci`        | Tags for that node; the OAuth client must own them                                         |
+| `timeout-minutes`    | `20`            | Job timeout                                                                                |
+| `review-environment` | none            | Environment of the job that holds the endpoint secrets (see [Environments](#environments)) |
+
+The workflows load this repository's own actions, which a runner older than 2.336.0 cannot resolve. If your organization limits which actions may run, allow `Mnigos/mng-review` and the actions the workflows pin: `actions/checkout`, `actions/create-github-app-token`, `actions/upload-artifact`, `actions/download-artifact`, `oven-sh/setup-bun` and, with `tailscale: true`, `tailscale/github-action`. Check both before you move a caller to a newer commit.
 
 Secrets: `llm-url` and `llm-key` (required), `tailscale-oauth-client-id` and `tailscale-oauth-secret` (with `tailscale: true`). For an endpoint on a tailnet, add under the job:
 
@@ -147,9 +151,45 @@ The job also uploads the result as JSON, the artifact `mng-review-result`, kept 
 
 On a public repository anyone can read the job summary and download the artifact, findings included, before the pull request merges. With `pull_request_target`, use a self-hosted `runner` only if it is ephemeral, since the job holds the endpoint key.
 
+### Environments
+
+A repository secret is readable by any workflow in the repository, and anyone with write access can push a branch with a workflow that reads it. To keep the endpoint key and the app key from such a branch, store them in environments that only the default branch may use:
+
+1. Create an environment, for example `mng-review`, and set its deployment branches to the default branch only. Use two if the endpoint key and the app key should be apart.
+2. Store the secrets in it and delete the repository secrets of the same name, and remove the repository's access to organization secrets of that name. A copy left in either place stays readable from every branch.
+3. Pass the names to the workflows, spelled exactly as in the settings. GitHub creates an environment that does not exist, without any branch rule, so a mistyped name protects nothing. Without the copies of step 2 it fails the job, because the secrets are then empty. The `secrets:` block stays as it is: the caller still passes each secret by name, and the job that names the environment gets the environment's value.
+
+```yaml
+with:
+  review-environment: mng-review
+  publish-environment: mng-review
+```
+
+| Input                 | Workflows                                                                             | Jobs                                                               |
+| --------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `review-environment`  | `review.yml`, `review-publish.yml`, `review-command.yml`, `review-converse.yml`       | `review`, which holds `llm-url`, `llm-key` and the tailnet secrets |
+| `publish-environment` | `review-publish.yml`, `review-command.yml`, `review-converse.yml`, `status-sweep.yml` | `reserve`, `publish`, `raise` and `sweep`, which hold the app key  |
+
+Both are empty by default, and a job then runs without an environment. The triggers in this README run from the default branch, so the branch rule lets them through. The exceptions are a caller on `pull_request`, which runs from the pull request's own ref, and a `workflow_dispatch` started from another branch; the environment refuses both. The jobs record no deployment. GitHub refuses that setting for an environment with a custom deployment protection rule (a GitHub App), so do not add one; required reviewers and wait timers work, and hold every review until they pass. In a private repository, environments with secrets and deployment branches need GitHub Pro, Team or Enterprise. When `review-environment` is set and `llm-url` or `llm-key` is empty, the review job fails instead of reporting the reviewer offline.
+
+### Running from a private copy
+
+The workflows work from a private copy of this repository in your own organization or account, with no extra token. They load their own actions with GitHub's `$/` reference, which resolves to the repository and commit of the called workflow, so the commit SHA in the caller's `uses:` still decides all the code that runs. The same files work from the public repository and from a private one:
+
+1. Copy the repository with its history (`git push --mirror`), so a commit keeps its SHA and you can compare the copy with the original.
+2. In the copy, open Settings, Actions, General, Access and allow the repositories of your organization or account. Until then every caller fails to find the workflow.
+3. If your organization limits which actions may run, allow the copy instead of `Mnigos/mng-review`, and the pinned actions listed in [GitHub Actions](#github-actions).
+4. Point the callers at the copy:
+
+```yaml
+uses: your-org/mng-review/.github/workflows/review-publish.yml@<commit-sha>
+```
+
+GitHub lets only private repositories of the same owner, or of the same enterprise, call a private copy. A public repository has to call a public one. GitHub Enterprise Server has no `$/` reference, so the workflows do not run there.
+
 ### Publish mode
 
-`review-publish.yml` also reviews the pull request as `github-actions[bot]`: one review per run whose body is the summary with the verdict and whose comments are the new threads, one per bug with its evidence, unverified findings marked as such, and nits. A run that posts nothing new edits the body of the bot's last review instead, so it notifies no one, and each new review hides the bot's earlier ones as outdated. A finding already in an open thread is not posted twice. The review's state carries the verdict: it requests changes while a confirmed bug thread is open or a thread waits for the owner and comments otherwise; `github-actions[bot]` never approves (see below). A run that cannot tell, such as one whose head moved, one that reviewed with one agent or did not finish and found nothing blocking, or one where a review run failed, keeps the state and only comments. The one exception is a reply-only run on the current head that finds something blocking while the bot's change request stands: it keeps requesting changes. A later full run that finds the pull request ready with every review run finished, or the reply schedule once no open bug thread and nothing waiting is left on the head, dismisses the bot's change request. It takes the same inputs and secrets as `review.yml`; grant the job `pull-requests`, `checks` and `statuses` write:
+`review-publish.yml` also reviews the pull request as `github-actions[bot]`: one review per run whose body is the summary with the verdict and whose comments are the new threads, one per bug with its evidence, unverified findings marked as such, and nits. A run that posts nothing new edits the body of the bot's last review instead, so it notifies no one, and each new review hides the bot's earlier ones as outdated. A finding already in an open thread is not posted twice. The review's state carries the verdict: it requests changes while a confirmed bug thread is open or a thread waits for the owner and comments otherwise; `github-actions[bot]` never approves (see below). A run that cannot tell, such as one whose head moved, one that reviewed with one agent or did not finish and found nothing blocking, or one where a review run failed, keeps the state and only comments. The one exception is a reply-only run on the current head that finds something blocking while the bot's change request stands: it keeps requesting changes. A later full run that finds the pull request ready with every review run finished, or the reply schedule once no open bug thread and nothing waiting is left on the head, dismisses the bot's change request. It takes the same inputs and secrets as `review.yml`, and `publish-environment`; grant the job `pull-requests`, `checks` and `statuses` write:
 
 ```yaml
 jobs:

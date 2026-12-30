@@ -1,7 +1,8 @@
-# The publish job's steps once the base commit, the head objects and MNG Review are checked out:
+# The publish job's steps once the base commit is checked out and the head objects are fetched:
 # install, download this run's outcome and result, publish, upload the result with what was posted.
 # Only the publish jobs of review-publish.yml, review-command.yml and review-converse.yml use it,
-# from the engine checkout at the workflow's own commit. Nothing here calls the model or holds an endpoint secret.
+# as `$/.github/actions/publish`: the runner downloads this repository at the workflow's own commit.
+# Nothing here calls the model or holds an endpoint secret.
 name: MNG Review publish steps
 description: Posts the outcome the review job of this run uploaded, and calls no model.
 

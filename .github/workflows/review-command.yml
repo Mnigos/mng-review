@@ -40,6 +40,18 @@ on:
         description: The login commands mention when app-slug is empty. Set exactly one of the two.
         type: string
         default: ''
+      review-environment:
+        description: >-
+          Environment of the job that holds the endpoint secrets, for example one only the default
+          branch may use. Empty runs the job without an environment.
+        type: string
+        default: ''
+      publish-environment:
+        description: >-
+          Environment of the jobs that hold the app key, for example one only the default branch
+          may use. Empty runs them without an environment.
+        type: string
+        default: ''
     secrets:
       llm-url:
         description: Base URL of the OpenAI-compatible endpoint, such as https://llm.example.com/v1.
@@ -91,13 +103,6 @@ jobs:
       depth: ${{ steps.authorize.outputs.depth }}
       agent: ${{ steps.authorize.outputs.agent }}
     steps:
-      # Without these (GitHub Enterprise Server), checkout would fall back to the caller's repository.
-      - name: Check the workflow's own commit
-        if: job.workflow_repository == '' || job.workflow_sha == ''
-        run: |
-          echo "::error::job.workflow_repository and job.workflow_sha are not available on this GitHub; MNG Review cannot check out its own code."
-          exit 1
-
       # The default branch, for the rules (commands.allow, identity.previous); issue_comment runs there.
       - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,22 +111,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check out MNG Review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .mng-review-engine
-          persist-credentials: false
-
       - name: Set up MNG Review
-        uses: ./.mng-review-engine/.github/actions/setup-engine
+        id: engine
+        uses: $/.github/actions/setup-engine
 
       # The comment is read from the event file, never interpolated into this script. Every
       # failure is a denial and the step passes.
       - name: Authorize
         id: authorize
-        working-directory: .mng-review-engine
+        working-directory: ${{ steps.engine.outputs.path }}
         env:
           MNG_REVIEW_MODE: authorize
           MNG_REVIEW_ENGINE_COMMIT: ${{ job.workflow_sha }}
@@ -143,6 +141,10 @@ jobs:
       group: mng-review-publish-${{ github.event.issue.number }}
       cancel-in-progress: false
     runs-on: ${{ inputs.runner }}
+    # Names the environment for its secrets and branch rules only; no deployment is recorded.
+    environment:
+      name: ${{ inputs.publish-environment }}
+      deployment: false
     timeout-minutes: 5
     permissions:
       contents: read
@@ -150,12 +152,6 @@ jobs:
     outputs:
       reserved: ${{ steps.reserve.outputs.reserved }}
     steps:
-      - name: Check the workflow's own commit
-        if: job.workflow_repository == '' || job.workflow_sha == ''
-        run: |
-          echo "::error::job.workflow_repository and job.workflow_sha are not available on this GitHub; MNG Review cannot check out its own code."
-          exit 1
-
       # The base commit only, for the rules the run is gated by; credentials are not left behind.
       - name: Check out the base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,14 +159,6 @@ jobs:
           ref: ${{ needs.authorize.outputs.base_sha }}
           path: repo
           fetch-depth: 1
-          persist-credentials: false
-
-      - name: Check out MNG Review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .mng-review-engine
           persist-credentials: false
 
       # All three app settings, or none: anything else fails here, before any write.
@@ -203,13 +191,14 @@ jobs:
           permission-pull-requests: write
 
       - name: Set up MNG Review
-        uses: ./.mng-review-engine/.github/actions/setup-engine
+        id: engine
+        uses: $/.github/actions/setup-engine
 
       # The entry checks the minted slug against app-slug before any request, reads the pull
       # request again and counts the run; anything that stops it writes reserved=false.
       - name: Reserve
         id: reserve
-        working-directory: .mng-review-engine
+        working-directory: ${{ steps.engine.outputs.path }}
         env:
           MNG_REVIEW_MODE: reserve
           MNG_REVIEW_TRIGGER: command
@@ -232,6 +221,10 @@ jobs:
     needs: [authorize, reserve]
     if: github.run_attempt == '1' && needs.reserve.outputs.reserved == 'true'
     runs-on: ${{ inputs.runner }}
+    # Names the environment for its secrets and branch rules only; no deployment is recorded.
+    environment:
+      name: ${{ inputs.review-environment }}
+      deployment: false
     # Read only: this job holds the endpoint and never writes to GitHub.
     permissions:
       contents: read
@@ -243,12 +236,6 @@ jobs:
       BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
       HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
     steps:
-      - name: Check the workflow's own commit
-        if: job.workflow_repository == '' || job.workflow_sha == ''
-        run: |
-          echo "::error::job.workflow_repository and job.workflow_sha are not available on this GitHub; MNG Review cannot check out its own code."
-          exit 1
-
       # The base commit only, never the head; credentials are not left in .git/config.
       - name: Check out the base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,21 +259,14 @@ jobs:
             git fetch --no-tags --quiet origin "$HEAD_SHA"
           git cat-file -e "$HEAD_SHA^{commit}"
 
-      - name: Check out MNG Review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .mng-review-engine
-          persist-credentials: false
-
       # The read token reaches the prepare step alone, never the step that calls the model.
       - name: Review
         id: review
-        uses: ./.mng-review-engine/.github/actions/review
+        uses: $/.github/actions/review
         with:
           mode: command
           engine-commit: ${{ job.workflow_sha }}
+          environment: ${{ inputs.review-environment }}
           token: ${{ github.token }}
           app-slug: ${{ inputs.app-slug }}
           target-pr: ${{ needs.authorize.outputs.pull_number }}
@@ -310,6 +290,10 @@ jobs:
       group: mng-review-publish-${{ github.event.issue.number }}
       cancel-in-progress: false
     runs-on: ${{ inputs.runner }}
+    # Names the environment for its secrets and branch rules only; no deployment is recorded.
+    environment:
+      name: ${{ inputs.publish-environment }}
+      deployment: false
     # No endpoint or tailnet secret is named here, and the job never joins the tailnet.
     permissions:
       contents: read
@@ -321,12 +305,6 @@ jobs:
       BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
       HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
     steps:
-      - name: Check the workflow's own commit
-        if: job.workflow_repository == '' || job.workflow_sha == ''
-        run: |
-          echo "::error::job.workflow_repository and job.workflow_sha are not available on this GitHub; MNG Review cannot check out its own code."
-          exit 1
-
       - name: Check out the base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -347,14 +325,6 @@ jobs:
           GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
             git fetch --no-tags --quiet origin "$HEAD_SHA"
           git cat-file -e "$HEAD_SHA^{commit}"
-
-      - name: Check out MNG Review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .mng-review-engine
-          persist-credentials: false
 
       - name: Check the app credentials
         env:
@@ -388,7 +358,7 @@ jobs:
       # The pull request and both commits come from the authorize job's outputs, never from the
       # outcome file; in app mode the entry gets the app token and never the job token.
       - name: Publish
-        uses: ./.mng-review-engine/.github/actions/publish
+        uses: $/.github/actions/publish
         with:
           engine-commit: ${{ job.workflow_sha }}
           token: ${{ inputs.app-slug == '' && github.token || '' }}
