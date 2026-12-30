@@ -141,6 +141,7 @@ jobs:
     concurrency:
       group: mng-review-publish-${{ github.event.issue.number }}
       cancel-in-progress: false
+      queue: max
     runs-on: ${{ inputs.runner }}
     # Names the environment for its secrets and branch rules only; no deployment is recorded.
     environment:
@@ -288,10 +289,11 @@ jobs:
     name: MNG Review (publish)
     needs: [authorize, review]
     if: github.run_attempt == '1' && needs.review.outputs.publish == 'true'
-    # The same group as the reserve job and review-publish.yml's publish job.
+    # The same group as the reserve job and review-publish-run.yml's publish job.
     concurrency:
       group: mng-review-publish-${{ github.event.issue.number }}
       cancel-in-progress: false
+      queue: max
     runs-on: ${{ inputs.runner }}
     # Names the environment for its secrets and branch rules only; no deployment is recorded.
     environment:

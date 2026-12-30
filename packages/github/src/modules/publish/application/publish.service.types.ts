@@ -49,6 +49,8 @@ export interface PublishInput extends PublishTarget {
 	 * makes the run partial, as a new head does: its rules and its diff came from the old base.
 	 */
 	readonly baseBranch: string
+	/** How the run reviewed the head (`toReviewDigest`), from the publish job's own reads. */
+	readonly digest?: string
 	/**
 	 * Set for a run a command started, from the publish job's trusted context, never from the
 	 * outcome file; such a run reads the pull request's head again before it writes the summary.

@@ -1,4 +1,4 @@
-import { type Rules, RulesService } from '@mng-review/engine'
+import { GitService, type Rules, RulesService } from '@mng-review/engine'
 import {
 	type DismissalOutcome,
 	getAnsweredOpenThreads,
@@ -34,6 +34,7 @@ import {
 	toStatusWriteError,
 } from './publish-report.helper'
 import type { PublishContext } from './publish-run.types'
+import { readReviewDigest } from './review-digest.helper'
 import { getRiskGate, getSettingsGate, type RiskGate } from './risk-gate.helper'
 import { type RiskReport, RiskRunService } from './risk-run.service'
 import { getGateReason } from './run-gate.helper'
@@ -105,6 +106,7 @@ export const PublishRunServiceLive = Layer.effect(
 		const replyPublisher = yield* ReplyPublishService
 		const rulesService = yield* RulesService
 		const riskRuns = yield* RiskRunService
+		const git = yield* GitService
 		const { identity } = yield* GitHubConfig
 
 		/** Whether the run rates under these rules for this pull request. */
@@ -209,11 +211,10 @@ export const PublishRunServiceLive = Layer.effect(
 			const { report, recheck, replies } = outcome
 			// The review job decided the gates too, but a file never decides whether this job writes.
 			const owned = toOwned(rules)
-			const gated = getGateReason(
-				context.event,
-				rules.config,
-				yield* summaries.readPrior(context.pullNumber).pipe(owned)
-			)
+			// A summary that cannot be read stops the publish before it writes anything. Its run count does
+			// not: the limit bounds tokens, which are spent, and a run published meanwhile may have hit it.
+			yield* summaries.readPrior(context.pullNumber).pipe(owned)
+			const gated = getGateReason(context.event, rules.config)
 			if (gated !== undefined)
 				return {
 					status: 'not-published',
@@ -247,6 +248,17 @@ export const PublishRunServiceLive = Layer.effect(
 									...(agent === undefined ? {} : { agent }),
 								})
 								.pipe(owned)
+				// A command's labels are read again here and may differ from the ones it reviewed with, so
+				// its review never stands for a later event.
+				const digest = context.command
+					? undefined
+					: yield* readReviewDigest(git, {
+							event: context.event,
+							baseSha: outcome.binding.baseSha,
+							headSha: context.head,
+							engineCommit: context.engineCommit,
+							rules,
+						})
 				// The checks and the `MNG Review` status are written inside, so the grant stays last.
 				const toPublish = (rating: RatingBlock | undefined) =>
 					publisher
@@ -259,6 +271,7 @@ export const PublishRunServiceLive = Layer.effect(
 							rules,
 							head: context.head,
 							baseBranch: context.baseBranch,
+							...(digest === undefined ? {} : { digest }),
 							engineCommit: context.engineCommit,
 							...(context.command ? { command: context.command } : {}),
 							...(recheck

@@ -324,7 +324,8 @@ layer(TOKEN_MODE_OWNED)('SummaryReviewService', test => {
 					true,
 					false,
 					false,
-					undefined
+					undefined,
+					true
 				)
 				const candidate = summaryReview(SUMMARY_MARKER, {
 					body,

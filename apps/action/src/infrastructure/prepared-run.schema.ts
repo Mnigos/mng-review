@@ -32,6 +32,7 @@ const readySchema = Schema.Struct({
 			runs: countSchema,
 			head: Schema.optionalKey(Schema.String),
 			base: Schema.optionalKey(Schema.String),
+			unthreadedBugs: Schema.optionalKey(countSchema),
 			waiting: Schema.optionalKey(Schema.Array(Schema.String)),
 		})
 	),

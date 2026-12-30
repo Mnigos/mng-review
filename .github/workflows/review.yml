@@ -1,7 +1,7 @@
 # Reusable review workflow, shadow mode: the result goes to the job summary and to the
 # mng-review-result artifact, and nothing is posted. review-publish.yml also comments on the pull
 # request; the two files share their steps in .github/actions/review and differ in permissions.
-# The caller owns the trigger and the concurrency; see "GitHub Actions" in README.md.
+# The caller owns the trigger; see "GitHub Actions" and "Fewer reviews" in README.md.
 # Nothing from the caller's repository is installed, built or run: its base commit is checked out
 # only so git can read the change, and the rules come from that base commit.
 name: MNG Review
@@ -25,6 +25,18 @@ on:
         description: Job timeout in minutes.
         type: number
         default: 20
+      debounce-seconds:
+        description: >-
+          Seconds a push waits before its review, 0 to 3000; a newer push starts the wait again and
+          drops the older one. 0 reviews at once. The waiting job occupies a runner.
+        type: number
+        default: 0
+      immediate-labels:
+        description: >-
+          JSON list of labels that start a review at once when someone adds one, such as
+          ["Ready for Review"]. The caller must listen to `labeled`; any other label starts nothing.
+        type: string
+        default: '[]'
       review-environment:
         description: >-
           Environment of the job that holds the endpoint secrets, for example one only the default
@@ -50,15 +62,51 @@ permissions:
   pull-requests: read
 
 jobs:
+  debounce:
+    name: MNG Review (debounce)
+    # Holds no secret and no permission. Only events that wait enter its group, since entering drops
+    # the push that waits there: not one that starts no review, not a re-run, which may be of an older
+    # push, and not a person's request (ready for review, an immediate label), which runs at once.
+    if: >-
+      inputs.debounce-seconds != 0 && github.run_attempt == '1' &&
+      (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.base) &&
+      github.event.action != 'ready_for_review' && github.event.action != 'labeled'
+    # A newer event drops the one that waits. A review that started is never cancelled from here.
+    concurrency:
+      group: mng-review-shadow-debounce-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ${{ inputs.runner }}
+    permissions: {}
+    timeout-minutes: 60
+    steps:
+      - name: Wait for a newer push
+        uses: $/.github/actions/debounce
+        with:
+          seconds: ${{ inputs.debounce-seconds }}
+
   review:
     name: MNG Review (shadow)
     # Only a pull request from this repository gets the job, its secrets and the tailnet; the entry
     # skips forks and other events too. An edit counts only when it moved the pull request to
-    # another base branch.
+    # another base branch, a label only when it is an immediate one. The status functions are
+    # explicit because GitHub skips a job after a skipped one, as debounce is without a wait.
+    needs: debounce
     if: >-
+      !cancelled() &&
+      (needs.debounce.result == 'success' || needs.debounce.result == 'skipped') &&
       (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.action != 'edited' || github.event.changes.base)
+      (github.event.action != 'edited' || github.event.changes.base) &&
+      (github.event.action != 'labeled' || contains(fromJSON(inputs.immediate-labels || '[]'), github.event.label.name))
+    # One review at a time per pull request. Every event keeps its place in the queue, since GitHub
+    # orders it by arrival and not by commit: with one place, a late older push could drop the
+    # newest.
+    concurrency:
+      group: mng-review-shadow-run-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ${{ inputs.runner }}
     # Names the environment for its secrets and branch rules only; no deployment is recorded.
     environment:
@@ -95,7 +143,7 @@ jobs:
             git fetch --no-tags --quiet origin "$HEAD_SHA"
           git cat-file -e "$HEAD_SHA^{commit}"
 
-      # Keep the steps above in step with review-publish.yml; the rest is shared.
+      # Keep the steps above in step with review-publish-run.yml; the rest is shared.
       - name: Review
         uses: $/.github/actions/review
         with:

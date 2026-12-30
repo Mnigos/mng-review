@@ -1,26 +1,10 @@
-import { createHash } from 'node:crypto'
-import { Predicate } from 'effect'
 import type { RiskConfig } from '../../config/review-config.schema'
+import { toJsonDigest, toSha256 } from '../../utils/digest.util'
 import {
 	ANSWER_DIGEST_LENGTH,
 	BUILT_IN_FLOOR_VERSION,
 	RULES_DIGEST_LENGTH,
 } from '../risk.constants'
-
-/** The sha256 of `text` as lowercase hex. */
-function toSha256(text: string): string {
-	return createHash('sha256').update(text).digest('hex')
-}
-
-/** Objects with their keys sorted, so two equal configs serialize the same in any key order. */
-function toSortedKeys(_key: string, value: unknown): unknown {
-	if (!Predicate.isObject(value) || Array.isArray(value)) return value
-	return Object.fromEntries(
-		Object.entries(value).toSorted(([first], [second]) =>
-			first < second ? -1 : 1
-		)
-	)
-}
 
 /**
  * The `rules=` field: the first 12 hex characters of a sha256 over the built-in floor version,
@@ -28,11 +12,10 @@ function toSortedKeys(_key: string, value: unknown): unknown {
  * the digest, so a grant names the rules it was rated under.
  */
 export function toRulesDigest(rubric: string, risk: RiskConfig): string {
-	const text = JSON.stringify(
-		[BUILT_IN_FLOOR_VERSION, rubric, risk],
-		toSortedKeys
+	return toJsonDigest([BUILT_IN_FLOOR_VERSION, rubric, risk]).slice(
+		0,
+		RULES_DIGEST_LENGTH
 	)
-	return toSha256(text).slice(0, RULES_DIGEST_LENGTH)
 }
 
 /**

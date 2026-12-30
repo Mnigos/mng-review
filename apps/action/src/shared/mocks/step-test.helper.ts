@@ -2,11 +2,14 @@ import { join } from 'node:path'
 import type { ReviewConfig } from '@mng-review/domain'
 import { RulesService } from '@mng-review/engine'
 import {
+	GITHUB_ACTIONS_IDENTITY,
+	type GitHubApiError,
 	GitHubReadConfigLive,
 	GitHubWriteConfigLive,
 	PublishServiceLive,
 	ReplyFindServiceLive,
 	ReplyPublishServiceLive,
+	STATUS_CONTEXT,
 	StatusReportServiceLive,
 	SummaryReviewServiceLive,
 	ThreadReplyServiceLive,
@@ -116,10 +119,41 @@ export function stepFixture(
 			return rules
 		})
 	const rulesLayer = Layer.succeed(RulesService, { load })
-	const api = githubApiFake(
-		toBotIdentity(appMode ? 'mng-review' : 'github-actions')
-	)
-	const status = githubStatusFake()
+	const identity = appMode
+		? toBotIdentity('mng-review')
+		: GITHUB_ACTIONS_IDENTITY
+	const api = githubApiFake(identity)
+	const pull = api.command.pullRequest
+	api.command.pullRequest = {
+		...pull,
+		base: { ...pull.base, sha: base },
+		head: { ...pull.head, sha: head },
+	}
+	const statusFailures = {
+		read: [] as GitHubApiError[],
+		write: [] as GitHubApiError[],
+	}
+	const status: ReturnType<typeof githubStatusFake> = githubStatusFake({
+		getStatus: sha =>
+			Effect.gen(function* () {
+				const failure = statusFailures.read.shift()
+				if (failure) return yield* failure
+				return status.seeded.get(sha)
+			}),
+		setStatus: input =>
+			Effect.gen(function* () {
+				const failure = statusFailures.write.shift()
+				if (failure) return yield* failure
+				status.seeded.set(input.sha, {
+					id: status.statuses.length,
+					state: input.state,
+					description: input.description,
+					context: STATUS_CONTEXT,
+					creator: { login: identity.restLogin, type: 'Bot' },
+				})
+				return undefined
+			}),
+	})
 	const publisherLayer = Layer.mergeAll(
 		PublishServiceLive,
 		ThreadReplyServiceLive,
@@ -130,6 +164,7 @@ export function stepFixture(
 		Layer.provideMerge(
 			Layer.mergeAll(
 				api.api,
+				status.layer,
 				ThreadResolutionServiceLive.pipe(Layer.provide(api.api)),
 				(readOnly ? GitHubReadConfigLive : GitHubWriteConfigLive).pipe(
 					Layer.provide(
@@ -167,6 +202,7 @@ export function stepFixture(
 		repo,
 		base,
 		head,
+		event,
 		paths,
 		environment,
 		envLayer,
@@ -177,6 +213,7 @@ export function stepFixture(
 		loads,
 		api,
 		status,
+		statusFailures,
 		publisherLayer,
 		publishRunLayer: publishWithRules(rulesLayer),
 		publishWithRules,

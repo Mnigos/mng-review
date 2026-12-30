@@ -13,6 +13,8 @@ export interface MarkerUpdate {
 	readonly head: string
 	/** The base branch the run reviewed against. */
 	readonly base?: string
+	/** How the run reviewed `head` (`toReviewDigest`). */
+	readonly digest?: string
 	/** Every finder answered. */
 	readonly finished: boolean
 	/** A planned run or unit failed or never reported (`hasFailedRuns`). */
@@ -120,6 +122,7 @@ export function toNextSummaryMarker(
 	const {
 		head: previousHead,
 		base: _base,
+		digest: previousDigest,
 		unthreadedBugs: _bugs,
 		needsOwner: previousWaiting,
 		failed: previousFailed,
@@ -138,6 +141,7 @@ export function toNextSummaryMarker(
 			: update.finished && update.failed === true
 	const head = reviewed ? update.head : previousHead
 	const base = getNextBase(previous, update)
+	const digest = reviewed ? update.digest : previousDigest
 	const unthreadedBugs = getNextBugs(previous, update)
 	return {
 		...carried,
@@ -147,6 +151,7 @@ export function toNextSummaryMarker(
 		...(failed === true ? { failed } : {}),
 		...(head === undefined ? {} : { head }),
 		...(base === undefined ? {} : { base }),
+		...(digest === undefined ? {} : { digest }),
 		...(unthreadedBugs > 0 ? { unthreadedBugs } : {}),
 		...(needsOwner.length > 0 ? { needsOwner } : {}),
 	}
@@ -312,13 +317,15 @@ export function isOtherBase(
 
 /**
  * The marker a summary read keeps: a summary the current identity did not write loses its answer
- * entries, so carrying it into the current app's summary never makes them the app's answers.
+ * entries, so carrying it into the current app's summary never makes them the app's answers, and
+ * its digest, since the current identity has not reviewed the head and may approve where the other
+ * could not.
  */
 export function toReadMarker(
 	marker: SummaryMarker,
 	mine: boolean
 ): SummaryMarker {
 	if (mine) return marker
-	const { answers: _answers, ...rest } = marker
+	const { answers: _answers, digest: _digest, ...rest } = marker
 	return rest
 }

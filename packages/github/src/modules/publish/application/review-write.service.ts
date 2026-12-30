@@ -103,7 +103,8 @@ export const ReviewWriteServiceLive = Layer.effect(
 						inline && !incomplete,
 						isMoved(latest, draft.head, draft.baseBranch),
 						incomplete,
-						counted
+						counted,
+						latest.open === true
 					),
 					changesRequested,
 					latest,

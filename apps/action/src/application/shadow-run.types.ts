@@ -3,6 +3,7 @@ import type { ReviewReport, Rules } from '@mng-review/engine'
 import type {
 	BotThread,
 	PendingReply,
+	PullRequest,
 	ReplyDecisions,
 	ReplyPending,
 } from '@mng-review/github'
@@ -24,6 +25,10 @@ export interface PriorRun {
 	readonly head?: string
 	/** The base branch `head` was reviewed against; unset in older markers. */
 	readonly base?: string
+	/** How `head` was reviewed, set only when that review finished with no failed run. */
+	readonly digest?: string
+	/** Bugs of that review with no thread, which block like an open one. */
+	readonly unthreadedBugs?: number
 	/** Thread ids the summary marker says wait for the owner. */
 	readonly waiting?: readonly string[]
 }
@@ -43,6 +48,28 @@ export interface ShadowRunInput {
 	 * with no reply to decide.
 	 */
 	readonly converse?: boolean
+	/**
+	 * The prepare step of a push run only: the pull request as GitHub shows it now, since a debounce
+	 * or a queue may lie between the event and the review. Unset or `undefined`: the event stands.
+	 */
+	readonly readPull?: (
+		event: PullRequestEvent
+	) => Effect.Effect<PullRequest | undefined>
+	/**
+	 * The first attempt of a push run's prepare step only: how the run would review its head. The run
+	 * is skipped when a finished review of the same head was made the same way. Unset for a command
+	 * and for a re-run, which a person starts to get a new review.
+	 */
+	readonly readDigest?: (
+		event: PullRequestEvent,
+		rules: Rules
+	) => Effect.Effect<string | undefined>
+	/** With `readDigest`: whether the head still shows what its review left (`isStandingCurrent`); a failed read is `false`. */
+	readonly readCurrent?: (
+		event: PullRequestEvent,
+		rules: Rules,
+		prior: PriorRun | undefined
+	) => Effect.Effect<boolean>
 	/**
 	 * The prepare step only: the earlier runs on the pull request, read before any model call, for
 	 * `limits.max_runs_per_pr` and incremental input. The rules at the base commit name the bot

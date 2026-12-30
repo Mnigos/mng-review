@@ -1,5 +1,9 @@
 import { DEFAULT_PRESET, type ReviewConfig } from '@mng-review/domain'
-import { FORK_REASON, getGateReason } from './run-gate.helper'
+import {
+	FORK_REASON,
+	getGateReason,
+	getRunLimitReason,
+} from './run-gate.helper'
 import type { PriorRun, PullRequestEvent } from './shadow-run.types'
 
 const EVENT = {
@@ -19,9 +23,7 @@ const LIMIT_REASON = `run limit reached: ${PRIOR.runs} of ${CONFIG.limits.max_ru
 interface GateCase {
 	readonly name: string
 	readonly pr?: Partial<PullRequestEvent['pr']>
-	readonly action?: string
 	readonly config?: ReviewConfig
-	readonly prior?: PriorRun
 	readonly reason?: string
 }
 
@@ -34,14 +36,13 @@ describe('getGateReason', () => {
 			reason: FORK_REASON,
 		},
 		{
-			name: 'a fork wins over draft, labels and the run limit',
+			name: 'a fork wins over draft and labels',
 			pr: {
 				fork: true,
 				draft: true,
 				labels: ['skip-review', ...CONFIG.labels.always_review],
 				trigger: 'manual',
 			},
-			prior: PRIOR,
 			reason: FORK_REASON,
 		},
 		{
@@ -55,9 +56,8 @@ describe('getGateReason', () => {
 			config: { ...CONFIG, skip: { ...CONFIG.skip, drafts: false } },
 		},
 		{
-			name: 'a skip label is blocked before the run limit',
+			name: 'a skip label is blocked',
 			pr: { labels: ['skip-review'] },
-			prior: PRIOR,
 			reason: 'label skip-review is in skip.labels',
 		},
 		{
@@ -67,6 +67,36 @@ describe('getGateReason', () => {
 				labels: ['skip-review', ...CONFIG.labels.always_review],
 			},
 		},
+		{
+			name: 'a manual trigger still obeys skip rules',
+			pr: { trigger: 'manual', labels: ['skip-review'] },
+			reason: 'label skip-review is in skip.labels',
+		},
+		{
+			name: 'a draft with an immediate label still obeys skip rules',
+			pr: { draft: true, labels: ['ready'] },
+			reason: 'draft pull request (skip.drafts)',
+		},
+		{ name: 'a normal pull request goes on' },
+	] satisfies readonly GateCase[])('$name', (scenario: GateCase) => {
+		expect(
+			getGateReason(
+				{
+					pr: { ...EVENT.pr, ...scenario.pr },
+				},
+				scenario.config ?? CONFIG
+			)
+		).toBe(scenario.reason)
+	})
+})
+
+interface LimitCase extends Omit<GateCase, 'config'> {
+	readonly action?: string
+	readonly prior: PriorRun
+}
+
+describe('getRunLimitReason', () => {
+	test.each([
 		{
 			name: 'the run limit blocks at the configured count',
 			prior: PRIOR,
@@ -84,32 +114,42 @@ describe('getGateReason', () => {
 			prior: PRIOR,
 		},
 		{
+			name: 'an immediate label event is exempt from the run limit',
+			action: 'labeled',
+			prior: PRIOR,
+		},
+		{
+			name: 'a push to a different base than the reviewed one is exempt',
+			pr: { target: 'develop' },
+			prior: { ...PRIOR, base: 'main' },
+		},
+		{
+			name: 'a push on the same base remains limited',
+			pr: { target: 'main' },
+			prior: { ...PRIOR, base: 'main' },
+			reason: LIMIT_REASON,
+		},
+		{
+			name: 'a legacy marker without a base keeps the limit on a push',
+			pr: { target: 'develop' },
+			prior: PRIOR,
+			reason: LIMIT_REASON,
+		},
+		{
 			name: 'a manual trigger is exempt from the run limit',
 			pr: { trigger: 'manual' },
 			prior: PRIOR,
 		},
 		{
-			name: 'a manual trigger still obeys skip rules',
-			pr: { trigger: 'manual', labels: ['skip-review'] },
-			prior: PRIOR,
-			reason: 'label skip-review is in skip.labels',
-		},
-		{ name: 'a normal pull request goes on' },
-		{
 			name: 'a pull request below the run limit goes on',
 			prior: { ...PRIOR, runs: PRIOR.runs - 1 },
 		},
-	] satisfies readonly GateCase[])('$name', (scenario: GateCase) => {
+	] satisfies readonly LimitCase[])('$name', (scenario: LimitCase) => {
 		expect(
-			getGateReason(
-				{
-					...EVENT,
-					action: scenario.action ?? EVENT.action,
-					pr: { ...EVENT.pr, ...scenario.pr },
-				},
-				scenario.config ?? CONFIG,
-				scenario.prior
-			)
+			getRunLimitReason(scenario.prior, CONFIG.limits.max_runs_per_pr, {
+				action: scenario.action ?? EVENT.action,
+				pr: { ...EVENT.pr, ...scenario.pr },
+			})
 		).toBe(scenario.reason)
 	})
 })
