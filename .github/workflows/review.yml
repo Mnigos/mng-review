@@ -25,6 +25,12 @@ on:
         description: Job timeout in minutes.
         type: number
         default: 20
+      review-environment:
+        description: >-
+          Environment of the job that holds the endpoint secrets, for example one only the default
+          branch may use. Empty runs the job without an environment.
+        type: string
+        default: ''
     secrets:
       llm-url:
         description: Base URL of the OpenAI-compatible endpoint, such as https://llm.example.com/v1.
@@ -52,6 +58,10 @@ jobs:
       (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ inputs.runner }}
+    # Names the environment for its secrets and branch rules only; no deployment is recorded.
+    environment:
+      name: ${{ inputs.review-environment }}
+      deployment: false
     permissions:
       contents: read
       pull-requests: read
@@ -60,13 +70,6 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      # Without these (GitHub Enterprise Server), checkout would fall back to the caller's repository.
-      - name: Check the workflow's own commit
-        if: job.workflow_repository == '' || job.workflow_sha == ''
-        run: |
-          echo "::error::job.workflow_repository and job.workflow_sha are not available on this GitHub; MNG Review cannot check out its own code."
-          exit 1
-
       # The base commit only, never the head; credentials are not left in .git/config.
       - name: Check out the base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,20 +93,13 @@ jobs:
             git fetch --no-tags --quiet origin "$HEAD_SHA"
           git cat-file -e "$HEAD_SHA^{commit}"
 
-      - name: Check out MNG Review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .mng-review-engine
-          persist-credentials: false
-
       # Keep the steps above in step with review-publish.yml; the rest is shared.
       - name: Review
-        uses: ./.mng-review-engine/.github/actions/review
+        uses: $/.github/actions/review
         with:
           mode: shadow
           engine-commit: ${{ job.workflow_sha }}
+          environment: ${{ inputs.review-environment }}
           llm-url: ${{ secrets.llm-url }}
           llm-key: ${{ secrets.llm-key }}
           tailscale: ${{ inputs.tailscale }}

@@ -23,6 +23,12 @@ on:
         description: Slug of the GitHub App the bot posts as. Empty posts as github-actions[bot].
         type: string
         default: ''
+      publish-environment:
+        description: >-
+          Environment of the job that holds the app key, for example one only the default branch
+          may use. Empty runs the job without an environment.
+        type: string
+        default: ''
     secrets:
       app-client-id:
         description: Client id of the GitHub App, needed when app-slug is set.
@@ -41,6 +47,10 @@ jobs:
   sweep:
     name: MNG Review status sweep
     runs-on: ${{ inputs.runner }}
+    # Names the environment for its secrets and branch rules only; no deployment is recorded.
+    environment:
+      name: ${{ inputs.publish-environment }}
+      deployment: false
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Statuses only: the sweep reads pull requests and dismisses no review.
     permissions:
@@ -48,13 +58,6 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-      # Without these (GitHub Enterprise Server), checkout would fall back to the caller's repository.
-      - name: Check the workflow's own commit
-        if: job.workflow_repository == '' || job.workflow_sha == ''
-        run: |
-          echo "::error::job.workflow_repository and job.workflow_sha are not available on this GitHub; MNG Review cannot check out its own code."
-          exit 1
-
       # The default branch, only for .mng/review.yml; credentials are not left in .git/config.
       - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,14 +65,6 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           path: repo
           fetch-depth: 1
-          persist-credentials: false
-
-      - name: Check out MNG Review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .mng-review-engine
           persist-credentials: false
 
       # All three app settings, or none: anything else fails here, before any write.
@@ -103,10 +98,11 @@ jobs:
           permission-contents: read
 
       - name: Set up MNG Review
-        uses: ./.mng-review-engine/.github/actions/setup-engine
+        id: engine
+        uses: $/.github/actions/setup-engine
 
       - name: Sweep
-        working-directory: .mng-review-engine
+        working-directory: ${{ steps.engine.outputs.path }}
         env:
           MNG_REVIEW_MODE: sweep
           MNG_REVIEW_ENGINE_COMMIT: ${{ job.workflow_sha }}

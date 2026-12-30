@@ -1,6 +1,6 @@
 # ADR 0006: The workflow runs on `pull_request_target` in shadow mode
 
-**Status:** Proposed
+**Status:** Proposed; amended 2026-12-30 (how the engine is loaded, `review-environment`)
 **Date:** 2026-11-18
 
 ## Context
@@ -10,8 +10,9 @@ Stage 3 runs the review in GitHub Actions. The review needs the endpoint URL and
 ## Decision
 
 - The caller triggers the reusable workflow on `pull_request_target` (`opened`, `synchronize`, `reopened`, `ready_for_review`) with `permissions: contents: read`, and owns the concurrency group, one per pull request with `cancel-in-progress: true`.
-- Only a pull request from the caller's own repository starts the job. The job checks out the caller's base commit only, with full history and without persisted credentials, and fetches the head commit's objects with the job token passed in the environment. The head is never checked out. Nothing from the caller's repository is installed, built or run; the engine is checked out from this repository at the called workflow's own commit (`job.workflow_sha`) into a separate directory and installed with `--production --ignore-scripts`. Bun starts in the engine's directory with `--no-env-file`, so no `bunfig.toml`, `.env` or `tsconfig.json` of the caller's repository is read, and git is pointed at the caller's checkout through `MNG_REVIEW_REPO_DIR`. Where `job.workflow_sha` is not available (GitHub Enterprise Server), the job fails instead of checking out the caller's code.
-- `.mng/` is read from the base commit. A pull request cannot change the rules it is judged by.
+- Only a pull request from the caller's own repository starts the job. The job checks out the caller's base commit only, with full history and without persisted credentials, and fetches the head commit's objects with the job token passed in the environment. The head is never checked out. Nothing from the caller's repository is installed, built or run; the runner downloads the engine from the called workflow's own repository at its own commit, because the workflows name their actions with the self-repository reference `$/.github/actions/<name>`, and the job installs it with `--production --ignore-scripts`. The caller's pinned SHA therefore decides the workflow and the engine together, and a private copy of this repository works once its Actions access setting allows the caller: the caller's job token could not check it out. Bun starts in the engine's directory with `--no-env-file`, so no `bunfig.toml`, `.env` or `tsconfig.json` of the caller's repository is read, and git is pointed at the caller's checkout through `MNG_REVIEW_REPO_DIR`. GitHub Enterprise Server has no such reference, so the job fails there before any step.
+- `review-environment` names the environment of the job that holds the endpoint secrets, empty by default. An environment only the default branch may use keeps the key from a workflow someone pushes to another branch, which a repository secret does not. The job sets `deployment: false`, so no review is recorded as a deployment. GitHub leaves a secret the environment lacks empty without an error, and an empty endpoint would pass as offline, so with an environment set the job fails on an empty `llm-url` or `llm-key`. GitHub creates an environment that does not exist, with no branch rule, so a mistyped name is caught only when no repository or organization secret of the same name is left; the README says to remove those.
+- GitHub takes the workflow file from the default branch for every pull request, whatever its base. `.mng/` is read from the base commit. A pull request cannot change the rules it is judged by.
 - Fork pull requests are skipped twice: the job's `if` keeps them from the secrets and the tailnet, and the entry skips them before it reads the rules.
 - The job log gets one line per run; git output and endpoint messages in it lose control characters and workflow-command markers, so they cannot act as commands.
 - Title, body and labels reach the models only as fenced data. Every text in the job summary that comes from a model or the repository is escaped, and URLs become code, so it cannot add links, images or HTML.
@@ -25,7 +26,8 @@ Stage 3 runs the review in GitHub Actions. The review needs the endpoint URL and
 - A pull request that edits `.mng/` is judged by the old rules; its new rules apply after it merges.
 - A compromised job could read the endpoint key and, with Tailscale, reach what the node's tags allow. The job runs no pull request code, its token is read-only, and the tag should allow the endpoint only.
 - Fork contributors get no review until a later stage adds an opt-in for them.
-- Rejected: `pull_request` (fork runs have no secrets, same-repository runs use the head's workflow file); checking out the head (the engine would read files from a tree the pull request controls, and a later step could run them); `workflow_run` after a `pull_request` run (two workflows and an artifact hand-off for the same guarantees).
+- A self-hosted runner needs version 2.336.0 or newer for the self-repository reference.
+- Rejected: a token secret for checking out a private copy (one more credential to store and rotate, for what the reference does without one); `pull_request` (fork runs have no secrets, same-repository runs use the head's workflow file); checking out the head (the engine would read files from a tree the pull request controls, and a later step could run them); `workflow_run` after a `pull_request` run (two workflows and an artifact hand-off for the same guarantees).
 
 ## Related
 

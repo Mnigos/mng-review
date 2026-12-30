@@ -49,7 +49,7 @@ describe('workflow credential and permission separation', () => {
 	test('shadow workflow requests no write permission and passes no token to the review action', () => {
 		const workflow = readWorkflow('workflows/review.yml')
 		expect(workflow).not.toMatch(/^\s+[\w-]+:\s*write\s*$/mu)
-		const action = /uses: \.\/[^\n]*actions\/review\n[\s\S]*/u.exec(
+		const action = /uses: \$\/\.github\/actions\/review\n[\s\S]*/u.exec(
 			workflow
 		)?.[0]
 		expect(action).toBeDefined()
@@ -72,7 +72,8 @@ describe('workflow credential and permission separation', () => {
 				)) {
 					const [, reference] = match
 					expect(reference).toBeDefined()
-					if (reference?.startsWith('./')) continue
+					if (reference?.startsWith('./') || reference?.startsWith('$/'))
+						continue
 					expect(reference).toMatch(/^[^@]+@[\da-f]{40}$/iu)
 				}
 			})
@@ -191,6 +192,120 @@ describe('app credentials stay in writing jobs', () => {
 	})
 })
 
+describe('reusable workflow environments and engine actions', () => {
+	for (const [workflow, endpoint, app, direct] of [
+		['review', ['review'], [], []],
+		['review-publish', ['review'], ['publish'], []],
+		[
+			'review-command',
+			['review'],
+			['reserve', 'publish'],
+			['authorize', 'reserve'],
+		],
+		['review-converse', ['review'], ['publish', 'raise'], ['find', 'raise']],
+		['status-sweep', [], ['sweep'], ['sweep']],
+	] as const) {
+		test(`${workflow} attaches environments to exactly the jobs that use their secrets`, () => {
+			const [inputs = '', jobs = ''] = readWorkflow(
+				`workflows/${workflow}.yml`
+			).split('\njobs:\n')
+			const endpointJobs = []
+			const appJobs = []
+			for (const [, job] of jobs.matchAll(/^ {2}([\w-]+):$/gmu)) {
+				if (job === undefined) continue
+				const block = getJob(jobs, job)
+				const endpointSecret =
+					/\bsecrets\s*(?:\.\s*(?:llm-|tailscale)|\[\s*['"](?:llm-|tailscale))/u.test(
+						block
+					)
+				const appSecret = /\bsecrets\s*(?:\.\s*app-|\[\s*['"]app-)/u.test(block)
+				expect(endpointSecret && appSecret, job).toBe(false)
+				if (endpointSecret) endpointJobs.push(job)
+				if (appSecret) appJobs.push(job)
+				if (endpointSecret || appSecret) {
+					const input = endpointSecret
+						? 'review-environment'
+						: 'publish-environment'
+					expect(block, job).toContain(
+						`    environment:\n      name: \${{ inputs.${input} }}\n      deployment: false\n`
+					)
+					expect(inputs).toMatch(
+						new RegExp(
+							`^ {6}${input}:\\n(?:^ {8,}[^\\n]*\\n)*? {8}type: string\\n {8}default: ''$`,
+							'mu'
+						)
+					)
+					if (endpointSecret)
+						expect(block, job).toContain(
+							'environment: ${{ inputs.review-environment }}'
+						)
+				} else expect(block, job).not.toMatch(/^ {4}environment:/mu)
+			}
+			expect(endpointJobs).toEqual(endpoint)
+			expect(appJobs.toSorted()).toEqual(app.toSorted())
+		})
+		test(`${workflow} uses repository-relative actions without checking out the engine`, () => {
+			const text = readWorkflow(`workflows/${workflow}.yml`)
+			expect(text).not.toMatch(
+				/\.mng-review-engine|job\.workflow_repository|Check out MNG Review/u
+			)
+			for (const job of endpoint)
+				expect(getJob(text, job), job).toContain(
+					'uses: $/.github/actions/review'
+				)
+			if (app.some(job => job === 'publish'))
+				expect(getJob(text, 'publish')).toContain(
+					'uses: $/.github/actions/publish'
+				)
+			for (const [, path] of text.matchAll(
+				/^\s+uses:\s+(\S*\.github\/actions\/\S+)/gmu
+			))
+				expect(path).toMatch(
+					/^\$\/\.github\/actions\/(?:publish|review|setup-engine)$/u
+				)
+			for (const job of direct) {
+				const block = getJob(text, job)
+				const entry = block
+					.split(/^ {6}- /mu)
+					.find(step =>
+						step.includes('bun --no-env-file apps/action/src/main.ts')
+					)
+				expect(block, job).toContain(
+					'id: engine\n        uses: $/.github/actions/setup-engine'
+				)
+				expect(entry, job).toContain(
+					'working-directory: ${{ steps.engine.outputs.path }}'
+				)
+			}
+		})
+	}
+	test('setup-engine exports the directory containing the engine entry', () => {
+		const action = readWorkflow('actions/setup-engine/action.yml')
+		expect(action).toMatch(
+			/^outputs:\n {2}path:\n {4}description:.*\n {4}value: \$\{\{ steps\.path\.outputs\.path \}\}/mu
+		)
+		const step = action
+			.split(/^ {4}- /mu)
+			.find(candidate => candidate.includes('id: path'))
+		expect(step).toContain('path=$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)')
+		expect(step).toContain('>> "$GITHUB_OUTPUT"')
+	})
+	test('the review action fails for either missing endpoint secret when an environment is named', () => {
+		const action = readWorkflow('actions/review/action.yml')
+		const guard = action
+			.split(/^ {4}- /mu)
+			.find(step => step.includes('if: inputs.environment'))
+		expect(guard).toContain(
+			"if: inputs.environment != '' && (inputs.llm-url == '' || inputs.llm-key == '')"
+		)
+		expect(guard).toMatch(/^ {8}exit 1$/mu)
+		expect(guard).not.toContain('continue-on-error:')
+		expect(action.indexOf('if: inputs.environment')).toBeLessThan(
+			action.indexOf('name: Review\n')
+		)
+	})
+})
+
 describe('mention command workflow boundaries', () => {
 	const command = readWorkflow('workflows/review-command.yml')
 	test('authorize holds no secret, checks created and User, and reads with no write permission', () => {
@@ -288,9 +403,7 @@ describe('mention command workflow boundaries', () => {
 	] as const)
 		test(`${path} ${job} installs through setup-engine`, () => {
 			const block = getJob(readWorkflow(path), job)
-			expect(block).toContain(
-				'uses: ./.mng-review-engine/.github/actions/setup-engine'
-			)
+			expect(block).toContain('uses: $/.github/actions/setup-engine')
 			expect(block).not.toMatch(/oven-sh\/setup-bun|bun install/u)
 		})
 	test('later jobs take target commits and options from authorization outputs', () => {
@@ -374,7 +487,7 @@ describe('reply schedule workflow boundaries', () => {
 		for (const job of ['review', 'publish'])
 			expect(getJob(workflow, job)).not.toContain('outputs.raises')
 	})
-	test('the inputs, secrets and permissions callers grant are unchanged', () => {
+	test('the reply schedule declares the caller inputs, secrets and permissions', () => {
 		const header = workflow.slice(0, workflow.indexOf('\njobs:'))
 		expect(header).toMatch(
 			/^permissions:\n {2}contents: read\n {2}pull-requests: write\n {2}statuses: write\n/mu
@@ -390,6 +503,8 @@ describe('reply schedule workflow boundaries', () => {
 			'timeout-minutes',
 			'app-slug',
 			'max-pull-requests',
+			'review-environment',
+			'publish-environment',
 			'llm-url',
 			'llm-key',
 			'tailscale-oauth-client-id',
@@ -485,9 +600,7 @@ describe('reply schedule workflow boundaries', () => {
 		const shadow = getJob(readWorkflow('workflows/review.yml'), 'review')
 		expect(shadow).toContain('name: MNG Review (shadow)')
 		expect(shadow).toContain('mode: shadow')
-		expect(shadow).toContain(
-			'uses: ./.mng-review-engine/.github/actions/review'
-		)
+		expect(shadow).toContain('uses: $/.github/actions/review')
 		expect(shadow).not.toMatch(
 			/outcome-name:|result-name:|MNG_REVIEW_TRIGGER|converse/u
 		)
