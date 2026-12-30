@@ -1,8 +1,13 @@
-import type { Rules } from '@mng-review/engine'
+import { GitService, type Rules } from '@mng-review/engine'
 import {
 	type BotThread,
 	GITHUB_ACTIONS_IDENTITY,
+	GitHubApiService,
 	GitHubConfig,
+	GitHubReviewService,
+	GitHubStatusService,
+	isReadIncomplete,
+	OwnedIdentities,
 	provideListCompleteness,
 	provideOwnedIdentities,
 	PublishService,
@@ -10,10 +15,15 @@ import {
 	SummaryReviewService,
 	ThreadReplyService,
 	toLogText,
+	toSummaryReviews,
 } from '@mng-review/github'
 import { Console, Effect, FileSystem } from 'effect'
 import type { CommandEventRead } from '../../application/command-run.types'
 import { PrepareRunService } from '../../application/prepare-run.service'
+import {
+	isStandingCurrent,
+	readReviewDigest,
+} from '../../application/review-digest.helper'
 import type {
 	PreparedRun,
 	PriorRun,
@@ -62,7 +72,8 @@ const readCommandRun = Effect.gen(function* () {
 /**
  * The prepare step of the review job: the checks before the probe and the GitHub reads over the
  * read token, with no endpoint variable and no model. The comments of every bot identity the base
- * rules own count. A GitHub error counts as no prior run and no threads. The authors' replies in
+ * rules own count. A push run reads its pull request again first (`getPushMismatch`). A GitHub error
+ * counts as no prior run, no threads and an unchanged pull request. The authors' replies in
  * those threads are collected before any model call; a GitHub error there counts as no reply. It writes the prepared file and the step output `ready`, and never fails on an
  * outcome; the review step reports it. A reply schedule run reads its threads and replies as the
  * find step does (`ReplyFindService.readPending`).
@@ -84,21 +95,86 @@ export const runPrepareStep = Effect.gen(function* () {
 		? yield* runNumberConfig.pipe(Effect.orElseSucceed(() => 0))
 		: undefined
 	const readPrior = (event: PullRequestEvent, rules: Rules) =>
-		summaries.readPrior(event.number).pipe(
+		Effect.gen(function* () {
+			const marker = yield* summaries.readPrior(event.number)
+			return { marker, complete: !(yield* isReadIncomplete) }
+		}).pipe(
 			provideOwnedIdentities(identity, rules.config.identity.previous),
 			provideListCompleteness(rules.config.risk.enabled),
-			Effect.map((marker): PriorRun | undefined =>
+			// An entry the list left out may be a newer summary, so then this one proves no repeated review.
+			Effect.map(({ marker, complete }): PriorRun | undefined =>
 				marker
 					? {
 							runs: marker.runs,
 							...(marker.head === undefined ? {} : { head: marker.head }),
 							...(marker.base === undefined ? {} : { base: marker.base }),
+							...(complete &&
+							marker.digest !== undefined &&
+							marker.finished === true &&
+							marker.failed !== true
+								? { digest: marker.digest }
+								: {}),
+							...(marker.unthreadedBugs === undefined
+								? {}
+								: { unthreadedBugs: marker.unthreadedBugs }),
 							...(marker.needsOwner ? { waiting: marker.needsOwner } : {}),
 						}
 					: undefined
 			),
 			Effect.orElseSucceed(() => undefined)
 		)
+	const api = yield* GitHubApiService
+	// A failed read lets the run go on: publishing reads the pull request again before it writes.
+	const readPull = (event: PullRequestEvent) =>
+		api.getPullRequest(event.number).pipe(Effect.orElseSucceed(() => undefined))
+	const git = yield* GitService
+	const readDigest = (event: PullRequestEvent, rules: Rules) =>
+		readReviewDigest(git, {
+			event,
+			baseSha: event.baseSha,
+			headSha: event.headSha,
+			engineCommit: env.engineCommit,
+			rules,
+		})
+	const statuses = yield* GitHubStatusService
+	const reviews = yield* GitHubReviewService
+	// Its own read, since the run's threads count as none when GitHub does not answer: here a failed
+	// or incomplete read means that the pull request is reviewed. With the rating on nothing is taken as
+	// repeated, since a grant that failed after the status shows in neither.
+	const readCurrent = (
+		event: PullRequestEvent,
+		rules: Rules,
+		prior: PriorRun | undefined
+	) =>
+		Effect.gen(function* () {
+			if (rules.config.risk.enabled) return false
+			const { current, identities } = yield* OwnedIdentities
+			const status = yield* statuses.getStatus(event.headSha)
+			const threads = yield* publisher.readThreads(
+				event.number,
+				event.pr.target
+			)
+			const newest = toSummaryReviews(
+				yield* reviews.listReviews(event.number),
+				identities,
+				current
+			).at(-1)
+			if (yield* isReadIncomplete) return false
+			return isStandingCurrent(
+				{
+					state: status?.state,
+					threads,
+					dismissed: newest?.state === 'DISMISSED',
+				},
+				prior
+			)
+		}).pipe(
+			provideOwnedIdentities(identity, rules.config.identity.previous),
+			provideListCompleteness(rules.config.risk.enabled),
+			Effect.orElseSucceed(() => false)
+		)
+	// A re-run is how a person repairs a review that went wrong, so only a first attempt is skipped.
+	const firstAttempt = (env.runAttempt ?? '1') === '1'
 	const readThreads = (event: PullRequestEvent, rules: Rules) =>
 		publisher.readThreads(event.number).pipe(
 			provideOwnedIdentities(identity, rules.config.identity.previous),
@@ -160,7 +236,12 @@ export const runPrepareStep = Effect.gen(function* () {
 						...(converse
 							? { converse, readPending }
 							: { readThreads, readReplies }),
-						...(command ? { event: command.event } : {}),
+						...(command
+							? { event: command.event }
+							: {
+									readPull,
+									...(firstAttempt ? { readDigest, readCurrent } : {}),
+								}),
 					})
 				)
 	yield* writePrepared(env.preparedPath, prepared)

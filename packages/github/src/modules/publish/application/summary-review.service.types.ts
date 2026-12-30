@@ -60,14 +60,16 @@ export interface ManualRunInput extends PublishTarget {
  * failed). `incomplete` is true when a list read of the run, the write's own included, left a
  * null node out, so the summary clears no wait. `counted` is the marker a run counts from
  * (`getPriorMarker`): `current`'s, or with no visible summary one that carries only the counts of
- * the hidden sticky comments, whose bodies a write never copies.
+ * the hidden sticky comments, whose bodies a write never copies. `open` is true only when the read
+ * that decides on an approval showed the pull request open and not a draft.
  */
 export type SummaryRender = (
 	current: SummaryComment | undefined,
 	inline: boolean,
 	moved: boolean,
 	incomplete: boolean,
-	counted: SummaryMarker | undefined
+	counted: SummaryMarker | undefined,
+	open: boolean
 ) => RenderedSummary
 
 /** One run's review: the summary, the run's new inline comments and whether it posted threads. */

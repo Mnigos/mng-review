@@ -1,7 +1,7 @@
 # The steps the entry workflows share once the base commit is checked out and the head objects are
 # fetched: install, prepare (publish and command mode), join the tailnet, review, upload the
 # result and, in publish, command and converse mode, the outcome for the publish job. Only
-# review.yml and the review jobs of review-publish.yml, review-command.yml and review-converse.yml
+# review.yml and the review jobs of review-publish-run.yml, review-command.yml and review-converse.yml
 # use it, as `$/.github/actions/review`: the runner downloads this repository at the workflow's own
 # commit.
 name: MNG Review steps

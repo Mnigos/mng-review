@@ -96,9 +96,10 @@ export class PublishService extends Context.Service<
 			GitHubApiError | PublishIncompleteError,
 			OwnedIdentities
 		>
-		/** The bot's review threads, found by an owned author and marker; comments someone else edited do not count. */
+		/** The bot's review threads, by an owned author and an unedited marker, judged for `base` when set. */
 		readonly readThreads: (
-			pullNumber: number
+			pullNumber: number,
+			base?: string
 		) => Effect.Effect<readonly BotThread[], GitHubApiError, OwnedIdentities>
 	}
 >()('mng-review/PublishService') {}
@@ -116,9 +117,10 @@ export const PublishServiceLive = Layer.effect(
 		const poster = yield* ThreadPostService
 
 		const readThreads = Effect.fn('PublishService.readThreads')(function* (
-			pullNumber: number
+			pullNumber: number,
+			base?: string
 		) {
-			return (yield* reads.readAll(pullNumber)).threads
+			return (yield* reads.readAll(pullNumber, base)).threads
 		})
 
 		const publish = Effect.fn('PublishService.publish')(function* (
@@ -274,12 +276,16 @@ export const PublishServiceLive = Layer.effect(
 						body: formatThreadComment(thread, links, true),
 					})),
 					fresh: posting,
-					render: (prior, inline, moved, incomplete, counted) => {
+					render: (prior, inline, moved, incomplete, counted, open) => {
 						// A push or a new base after the check: partial, so the marker keeps the previous head and flags.
 						const checked = moved ? { ...run, partial: true, moved } : run
 						const plan = toPlan(inline)
 						const { update: waitUpdate, held } = toWaits(incomplete)
-						const update = toUpdate(plan, waitUpdate, checked)
+						const update = {
+							...toUpdate(plan, waitUpdate, checked),
+							// A draft or closed pull request gets no approval, so its review never stands later.
+							...(input.digest && open ? { digest: input.digest } : {}),
+						}
 						const marker = toNextSummaryMarker(counted, update)
 						const basis = { report, threadBugs, held }
 						const judged = getPublishStanding(basis, marker, update, checked)

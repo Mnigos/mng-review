@@ -46,8 +46,7 @@ export function getSweepChecks(
 	})
 	return {
 		converse,
-		review:
-			converse && getGateReason(event, rules.config, undefined) === undefined,
+		review: converse && getGateReason(event, rules.config) === undefined,
 	}
 }
 

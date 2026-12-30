@@ -1,5 +1,6 @@
 /* oxlint-disable no-template-curly-in-string -- GitHub expressions are intentionally literal workflow text. */
 /* oxlint-disable mng-review/file-role-suffix -- The brief explicitly names this workflow-text spec. */
+import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -24,12 +25,19 @@ function getJob(text: string, name: string): string {
 
 describe('workflow credential and permission separation', () => {
 	test('the review job requests no write permission', () => {
-		const job = getJob(readWorkflow('workflows/review-publish.yml'), 'review')
+		const job = getJob(
+			readWorkflow('workflows/review-publish-run.yml'),
+			'review'
+		)
 		expect(job).toContain('permissions:')
+		expect(job).toMatch(/^ {6}statuses: read$/mu)
 		expect(job).not.toMatch(/^\s+[\w-]+:\s*write\s*$/mu)
 	})
 	test('the publish job names no endpoint or tailnet secret', () => {
-		const job = getJob(readWorkflow('workflows/review-publish.yml'), 'publish')
+		const job = getJob(
+			readWorkflow('workflows/review-publish-run.yml'),
+			'publish'
+		)
 		expect(job).toContain('actions/publish')
 		expect(job).not.toMatch(
 			/secrets\s*(?:\.[\w-]*(?:llm-|tailscale)|\[\s*['"][\w-]*(?:llm-|tailscale))/iu
@@ -91,7 +99,7 @@ describe('app credentials stay in writing jobs', () => {
 		)
 	})
 	test('only publish and sweep jobs reference the app secrets', () => {
-		const publish = readWorkflow('workflows/review-publish.yml')
+		const publish = readWorkflow('workflows/review-publish-run.yml')
 		const sweep = readWorkflow('workflows/status-sweep.yml')
 		expect(getJob(publish, 'review')).not.toMatch(
 			/app-client-id|app-private-key/u
@@ -108,7 +116,7 @@ describe('app credentials stay in writing jobs', () => {
 	})
 	for (const [path, job, permissions] of [
 		[
-			'workflows/review-publish.yml',
+			'workflows/review-publish-run.yml',
 			'publish',
 			[
 				'permission-pull-requests: write',
@@ -198,7 +206,7 @@ describe('app credentials stay in writing jobs', () => {
 describe('reusable workflow environments and engine actions', () => {
 	for (const [workflow, endpoint, app, direct] of [
 		['review', ['review'], [], []],
-		['review-publish', ['review'], ['publish'], []],
+		['review-publish-run', ['review'], ['publish'], []],
 		[
 			'review-command',
 			['review'],
@@ -262,10 +270,15 @@ describe('reusable workflow environments and engine actions', () => {
 				)
 			for (const [, path] of text.matchAll(
 				/^\s+uses:\s+(\S*\.github\/actions\/\S+)/gmu
-			))
+			)) {
+				if (path === '$/.github/actions/debounce') {
+					expect(workflow).toBe('review')
+					continue
+				}
 				expect(path).toMatch(
 					/^\$\/\.github\/actions\/(?:publish|review|setup-engine)$/u
 				)
+			}
 			for (const job of direct) {
 				const block = getJob(text, job)
 				const entry = block
@@ -282,9 +295,12 @@ describe('reusable workflow environments and engine actions', () => {
 			}
 		})
 	}
-	for (const workflow of ['review', 'review-publish'])
+	for (const [workflow, job] of [
+		['review', 'review'],
+		['review-publish', 'run'],
+	] as const)
 		test(`${workflow} skips edits unless the pull request base changed`, () => {
-			const review = getJob(readWorkflow(`workflows/${workflow}.yml`), 'review')
+			const review = getJob(readWorkflow(`workflows/${workflow}.yml`), job)
 			expect(review).toMatch(
 				/^ {4}if:[\s\S]*?&&\s*\(github\.event\.action != 'edited' \|\| github\.event\.changes\.base\)/mu
 			)
@@ -376,7 +392,7 @@ describe('mention command workflow boundaries', () => {
 			)
 			expect(block).toContain('cancel-in-progress: false')
 			expect(
-				getJob(readWorkflow('workflows/review-publish.yml'), 'publish')
+				getJob(readWorkflow('workflows/review-publish-run.yml'), 'publish')
 			).toContain(
 				'group: mng-review-publish-${{ github.event.pull_request.number }}'
 			)
@@ -399,7 +415,7 @@ describe('mention command workflow boundaries', () => {
 			.split(/^ {6}- /mu)
 			.find(step => step.includes('uses: actions/create-github-app-token@'))
 		const pushMint = getJob(
-			readWorkflow('workflows/review-publish.yml'),
+			readWorkflow('workflows/review-publish-run.yml'),
 			'publish'
 		)
 			.split(/^ {6}- /mu)
@@ -682,7 +698,7 @@ describe('reply schedule outcome probe', () => {
 			publish.indexOf('name: Fetch the head commit')
 		)
 	})
-	for (const workflow of ['review-publish', 'review-command'])
+	for (const workflow of ['review-publish-run', 'review-command'])
 		test(`${workflow} still fetches history without a converse outcome probe`, () => {
 			const publish = getJob(
 				readWorkflow(`workflows/${workflow}.yml`),
@@ -693,4 +709,191 @@ describe('reply schedule outcome probe', () => {
 			expect(publish).toContain('name: Check out the base commit')
 			expect(publish).toContain('name: Fetch the head commit')
 		})
+})
+
+/** Reads the folded job condition as GitHub receives it. */
+function getJobCondition(job: string): string {
+	const condition = /^ {4}if: >-\n((?:^ {6}[^\n]+\n)+)/mu.exec(job)?.[1]
+	expect(condition).toBeDefined()
+	return condition?.trim().replaceAll(/\s+/gu, ' ') ?? ''
+}
+
+describe('review debounce and concurrency', () => {
+	test('shadow mode skips the token-backed prepare action', () => {
+		const review = readWorkflow('actions/review/action.yml')
+		const prepare = review
+			.split(/^ {4}- /mu)
+			.find(step => step.startsWith('name: Prepare\n'))
+		expect(prepare).toContain("if: inputs.mode != 'shadow'")
+		expect(prepare).toContain('MNG_REVIEW_MODE: prepare')
+	})
+
+	test('publish wrapper forwards every input and secret to the nested workflow by name', () => {
+		const outer = readWorkflow('workflows/review-publish.yml')
+		const inner = readWorkflow('workflows/review-publish-run.yml')
+		const run = getJob(outer, 'run')
+		expect(run).toContain('uses: $/.github/workflows/review-publish-run.yml')
+		expect(
+			[
+				...(outer.split('\njobs:\n')[1]?.matchAll(/^ {2}([\w-]+):$/gmu) ?? []),
+			].map(match => match[1])
+		).toEqual(['debounce', 'run'])
+		for (const [section, key] of [
+			['inputs', 'with'],
+			['secrets', 'secrets'],
+		] as const) {
+			const declaration = new RegExp(
+				`^ {4}${section}:\\n((?:^ {6,}[^\\n]*\\n)+)`,
+				'mu'
+			)
+			const declared = (text: string) =>
+				[
+					...(declaration.exec(text)?.[1] ?? '').matchAll(/^ {6}([\w-]+):$/gmu),
+				].map(([line]) => line.trim().slice(0, -1))
+			const names = declared(inner)
+			expect(names.length).toBeGreaterThan(0)
+			expect(names.toSorted()).toEqual(
+				declared(outer)
+					.filter(
+						name =>
+							section === 'secrets' ||
+							(name !== 'debounce-seconds' && name !== 'immediate-labels')
+					)
+					.toSorted()
+			)
+			const forwarded = new RegExp(
+				`^ {4}${key}:\\n((?:^ {6}[^\\n]+\\n)+)`,
+				'mu'
+			).exec(run)?.[1]
+			expect(forwarded?.trim().split(/\n\s*/u).toSorted()).toEqual(
+				names.map(name => `${name}: \${{ ${section}.${name} }}`).toSorted()
+			)
+		}
+	})
+
+	test('every publish writer keeps pending work in the pull request queue', () => {
+		for (const [workflow, job, pull] of [
+			['review-publish-run', 'publish', 'github.event.pull_request.number'],
+			['review-command', 'reserve', 'github.event.issue.number'],
+			['review-command', 'publish', 'github.event.issue.number'],
+			['review-converse', 'publish', 'matrix.pull.number'],
+			['review-converse', 'raise', 'matrix.pull.number'],
+		] as const) {
+			const block = getJob(readWorkflow(`workflows/${workflow}.yml`), job)
+			expect(block).toContain(
+				`concurrency:\n      group: mng-review-publish-\${{ ${pull} }}\n      cancel-in-progress: false\n      queue: max\n`
+			)
+		}
+	})
+
+	for (const [workflow, group, job] of [
+		['review', 'mng-review-shadow', 'review'],
+		['review-publish', 'mng-review', 'run'],
+	] as const) {
+		const text = readWorkflow(`workflows/${workflow}.yml`)
+		const debounce = getJob(text, 'debounce')
+		const review = getJob(text, job)
+
+		test(`${workflow} accepts a zero wait and an empty immediate-label list by default`, () => {
+			expect(text).toMatch(
+				/^ {6}debounce-seconds:\n(?:^ {8,}[^\n]*\n)*? {8}type: number\n {8}default: 0$/mu
+			)
+			expect(text).toMatch(
+				/^ {6}immediate-labels:\n(?:^ {8,}[^\n]*\n)*? {8}type: string\n {8}default: '\[\]'$/mu
+			)
+		})
+
+		test(`${workflow} only debounces events that the review job accepts`, () => {
+			const waits =
+				"inputs.debounce-seconds != 0 && github.run_attempt == '1' && "
+			const afterWait =
+				"!cancelled() && (needs.debounce.result == 'success' || needs.debounce.result == 'skipped') && "
+			const debounceCondition = getJobCondition(debounce)
+			const reviewCondition = getJobCondition(review)
+			const bypassesWait =
+				" && github.event.action != 'ready_for_review' && github.event.action != 'labeled'"
+			const allowedLabel =
+				" && (github.event.action != 'labeled' || contains(fromJSON(inputs.immediate-labels || '[]'), github.event.label.name))"
+			expect(debounceCondition.startsWith(waits)).toBe(true)
+			expect(reviewCondition.startsWith(afterWait)).toBe(true)
+			expect(debounceCondition.endsWith(bypassesWait)).toBe(true)
+			expect(reviewCondition.endsWith(allowedLabel)).toBe(true)
+			expect(debounceCondition.slice(waits.length, -bypassesWait.length)).toBe(
+				reviewCondition.slice(afterWait.length, -allowedLabel.length)
+			)
+			expect(review).toMatch(/^ {4}needs: debounce$/mu)
+		})
+
+		test(`${workflow} cancels the waiting job and lets a running review finish`, () => {
+			const pull = '${{ github.event.pull_request.number }}'
+			expect(debounce).toContain(
+				`concurrency:\n      group: ${group}-debounce-${pull}\n      cancel-in-progress: true\n`
+			)
+			expect(review).toContain(
+				`concurrency:\n      group: ${group}-run-${pull}\n      cancel-in-progress: false\n      queue: max\n`
+			)
+			expect(debounce).toMatch(/^ {4}permissions: \{\}$/mu)
+			expect(debounce).not.toMatch(
+				/\bsecrets\s*[.[]|github\.token|^ {4}environment:/mu
+			)
+			expect(debounce).toContain('uses: $/.github/actions/debounce')
+			expect(debounce).toContain('seconds: ${{ inputs.debounce-seconds }}')
+			expect(debounce).not.toContain('immediate:')
+		})
+	}
+
+	test('the nested review can start after debounce was skipped unless the workflow was cancelled', () => {
+		const review = getJob(
+			readWorkflow('workflows/review-publish-run.yml'),
+			'review'
+		)
+		expect(review).toMatch(/^ {4}if: \$\{\{ !cancelled\(\) \}\}$/mu)
+	})
+
+	test('publish runs after a successful review with an outcome even if debounce was skipped', () => {
+		const publish = getJob(
+			readWorkflow('workflows/review-publish-run.yml'),
+			'publish'
+		)
+		expect(publish).toMatch(/^ {4}needs: review$/mu)
+		expect(publish).toContain(
+			"if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.publish == 'true' }}"
+		)
+	})
+})
+
+describe('debounce action script', () => {
+	const action = readWorkflow('actions/debounce/action.yml')
+	const script = /^ {6}run: \|\n((?:^ {8}[^\n]+\n)+)/mu.exec(action)?.[1]
+
+	/** Captures the sleep argument without delaying the test or replacing the action script. */
+	function runWait(seconds: string) {
+		expect(action).toContain('shell: bash')
+		expect(action).toContain('WAIT_SECONDS: ${{ inputs.seconds }}')
+		expect(script).toBeDefined()
+		return spawnSync(
+			'/bin/bash',
+			['-e', '-c', `sleep() { printf 'sleep:%s\\n' "$1"; }\n${script}`],
+			{
+				env: { WAIT_SECONDS: seconds },
+				encoding: 'utf-8',
+				timeout: 1000,
+			}
+		)
+	}
+
+	test.each(['0', '25', '3000'])('passes %s seconds to the wait', seconds => {
+		const wait = runWait(seconds)
+		expect(wait.status).toBe(0)
+		expect(wait.stdout).toContain(`sleep:${seconds}\n`)
+	})
+
+	test.each(['', '-1', '1.5', '3001', '1+1', ' 30'])('rejects %j', seconds => {
+		const wait = runWait(seconds)
+		expect(wait.status).toBe(1)
+		expect(wait.stdout).toContain(
+			'::error::debounce-seconds must be a whole number from 0 to 3000.'
+		)
+		expect(wait.stdout).not.toContain('sleep:')
+	})
 })

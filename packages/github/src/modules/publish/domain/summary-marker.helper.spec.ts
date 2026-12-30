@@ -14,6 +14,7 @@ import {
 	isOtherBase,
 	toHoldFlags,
 	toJudgedMarker,
+	toReadMarker,
 	toRepliedMarker,
 } from './summary-marker.helper'
 
@@ -312,6 +313,65 @@ describe('toNextSummaryMarker partial review rules', () => {
 			unthreadedBugs: 0,
 		})
 		expect(previous).toEqual(PREVIOUS)
+	})
+})
+
+describe('toNextSummaryMarker review digest', () => {
+	const previous = {
+		...PREVIOUS,
+		base: 'main',
+		digest: 'first-digest',
+	} as const
+	const update = {
+		head: 'new-head',
+		base: 'develop',
+		digest: 'next-digest',
+		unthreadedBugs: 0,
+	} as const
+
+	test('replaces the full review head, base and digest together', () => {
+		expect(
+			toNextSummaryMarker(previous, {
+				...update,
+				finished: true,
+				partial: false,
+			})
+		).toEqual({
+			...previous,
+			head: update.head,
+			base: update.base,
+			digest: update.digest,
+			runs: previous.runs + 1,
+		})
+	})
+
+	test.each([
+		{ partial: false, finished: false },
+		{ partial: true, finished: true },
+		{ partial: true, finished: false },
+	] as const)('carries the full review digest after %j', flags => {
+		expect(toNextSummaryMarker(previous, { ...update, ...flags })).toEqual({
+			...previous,
+			runs: previous.runs + 1,
+			finished: flags.partial,
+		})
+	})
+
+	test('clears the old digest when a new full review has none', () => {
+		const { digest: _digest, ...withoutDigest } = update
+		expect(
+			toNextSummaryMarker(previous, {
+				...withoutDigest,
+				finished: true,
+				partial: false,
+			})
+		).not.toHaveProperty('digest')
+	})
+
+	test('retains the digest across a reply-only write', () => {
+		expect(
+			toRepliedMarker(previous, { added: ['thread'], cleared: new Set() })
+		).toEqual({ ...previous, needsOwner: ['thread'] })
 	})
 })
 
@@ -648,6 +708,22 @@ function reviewEntry(run: number, id: number) {
 		ids: [{ id, at: '2026-01-01T12:00:00Z', digest: 'a'.repeat(16) }],
 	} as const
 }
+
+describe('toReadMarker', () => {
+	const marker = {
+		...SUMMARY_MARKER,
+		digest: 'review-digest',
+		answers: reviewAnswers(1),
+	} as const satisfies SummaryMarker
+
+	test('keeps the digest and answers from the current identity', () => {
+		expect(toReadMarker(marker, true)).toEqual(marker)
+	})
+
+	test('keeps only the review history from a previous identity', () => {
+		expect(toReadMarker(marker, false)).toEqual(SUMMARY_MARKER)
+	})
+})
 
 describe('summary command answers', () => {
 	test('a full rating review carries command answers and its risk level', () => {

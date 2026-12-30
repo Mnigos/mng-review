@@ -14,6 +14,7 @@ describe('risk digests', () => {
 		const digest = toRulesDigest(RUBRIC, DEFAULT_PRESET.risk)
 		expect(digest).toHaveLength(RULES_DIGEST_LENGTH)
 		expect(digest).toMatch(/^[0-9a-f]{12}$/u)
+		expect(digest).toBe('48a800f23fe9')
 		expect(toRulesDigest(RUBRIC, DEFAULT_PRESET.risk)).toBe(digest)
 	})
 	test('sorts risk keys and nested label and floor keys', () => {

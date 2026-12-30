@@ -14,6 +14,23 @@ export function getCommandStateMismatch(pr: PullRequest): string | undefined {
 }
 
 /**
+ * Why a push run no longer reviews, from the pull request read again after the debounce and the
+ * queue: it closed, or moved to another head or base branch, whose own event starts the review.
+ * `undefined` when it still is what the event described.
+ */
+export function getPushMismatch(
+	pr: PullRequest,
+	event: Pick<PullRequestEvent, 'headSha' | 'pr'>
+): string | undefined {
+	if (pr.state !== 'open') return 'the pull request closed before the review'
+	if (pr.head.sha !== event.headSha)
+		return 'the pull request has a newer commit, which its own run reviews'
+	if (pr.base.ref !== event.pr.target)
+		return 'the pull request moved to another base branch, which its own run reviews'
+	return undefined
+}
+
+/**
  * Why an authorized command no longer runs, read again in a later job: the pull request closed,
  * moved to another head or base branch, or now comes from a fork. `undefined` when it still matches what the
  * authorize job checked.

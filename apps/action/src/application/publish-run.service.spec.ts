@@ -1,6 +1,11 @@
 import { layer } from '@effect/vitest'
 import { ConfigError, type KeptFinding } from '@mng-review/domain'
-import { RulesService, type Rules } from '@mng-review/engine'
+import {
+	GitError,
+	GitService,
+	RulesService,
+	type Rules,
+} from '@mng-review/engine'
 import {
 	GITHUB_ACTIONS_IDENTITY,
 	GitHubApiError,
@@ -17,6 +22,8 @@ import {
 	type SummaryMarker,
 } from '@mng-review/github'
 import { Effect, FileSystem, Layer, Redacted } from 'effect'
+// oxlint-disable-next-line no-restricted-imports -- Reuse the deterministic git port from engine specs.
+import { gitFixture } from '../../../../packages/engine/src/shared/mocks/review-layer.helper'
 // oxlint-disable-next-line no-restricted-imports -- The brief requires shared risk boundary fixtures.
 import {
 	riskFixture,
@@ -153,6 +160,15 @@ function setup(
 		Layer.provide(
 			Layer.mergeAll(
 				riskLayer,
+				Layer.succeed(
+					GitService,
+					gitFixture({
+						mergeBase: () =>
+							Effect.fail(
+								new GitError({ args: ['merge-base'], exitCode: 1, stderr: '' })
+							),
+					})
+				),
 				Layer.succeed(RulesService, { load: loadSpy }),
 				Layer.succeed(StatusReportService, {
 					report: reportSpy,
@@ -694,26 +710,59 @@ layer(Layer.empty)('PublishRunService decoded outcomes', test => {
 })
 
 layer(Layer.empty)('PublishRunService independent run gates', test => {
+	test.effect(
+		'publishes a synchronize review of the new base after the old base reached the cap',
+		() =>
+			Effect.gen(function* () {
+				const fixture = setup(false, undefined, RULES, {
+					v: MARKER_VERSION,
+					runs: RULES.config.limits.max_runs_per_pr,
+					head: EVENT.headSha,
+					base: 'main',
+					finished: true,
+				})
+				const event = {
+					...EVENT,
+					action: 'synchronize',
+					pr: { ...EVENT.pr, target: 'develop' },
+				}
+				const outcome = outcomeFile({
+					status: 'reviewed',
+					report: reviewReport(),
+				})
+				expect(
+					yield* PublishRunService.use(service =>
+						service.run(outcome, { ...CONTEXT, event, baseBranch: 'develop' })
+					).pipe(Effect.provide(fixture.service))
+				).toMatchObject({ status: 'published' })
+				expect(fixture.readPriorSpy).toHaveBeenCalledExactlyOnceWith(
+					CONTEXT.pullNumber
+				)
+				expect(fixture.publishSpy).toHaveBeenCalledOnce()
+				expect(fixture.publishSpy.mock.calls[0]?.[0]).toMatchObject({
+					pullNumber: CONTEXT.pullNumber,
+					baseBranch: 'develop',
+					head: EVENT.headSha,
+				})
+			})
+	)
+
 	for (const status of ['offline', 'reviewed'] as const) {
-		for (const gate of ['draft', 'skip label', 'fork', 'run limit'] as const)
+		for (const gate of ['draft', 'skip label', 'fork', 'skip target'] as const)
 			test.effect(`${status} for a ${gate} writes nothing`, () =>
 				Effect.gen(function* () {
 					const rules = {
 						...RULES,
 						config: {
 							...RULES.config,
-							skip: { ...RULES.config.skip, labels: ['skip-review'] },
+							skip: {
+								...RULES.config.skip,
+								labels: ['skip-review'],
+								targets: ['protected'],
+							},
 						},
 					}
-					const runs = rules.config.limits.max_runs_per_pr
-					const fixture = setup(
-						false,
-						undefined,
-						rules,
-						gate === 'run limit'
-							? { v: MARKER_VERSION, runs, head: 'previous-head' }
-							: undefined
-					)
+					const fixture = setup(false, undefined, rules)
 					const event = {
 						...EVENT,
 						pr: {
@@ -721,6 +770,7 @@ layer(Layer.empty)('PublishRunService independent run gates', test => {
 							draft: gate === 'draft',
 							fork: gate === 'fork',
 							labels: gate === 'skip label' ? ['skip-review'] : [],
+							...(gate === 'skip target' ? { target: 'protected' } : {}),
 						},
 					}
 					const outcome = outcomeFile(
@@ -741,7 +791,7 @@ layer(Layer.empty)('PublishRunService independent run gates', test => {
 									? 'label skip-review is in skip.labels'
 									: gate === 'fork'
 										? FORK_REASON
-										: `run limit reached: ${runs} of ${runs} runs on this pull request; a manual command still runs`,
+										: 'target branch protected is in skip.targets',
 					})
 					expect(fixture.loadSpy).toHaveBeenCalledExactlyOnceWith(
 						BINDING.baseSha
@@ -755,6 +805,50 @@ layer(Layer.empty)('PublishRunService independent run gates', test => {
 					expect(fixture.reportOfflineSpy).not.toHaveBeenCalled()
 				})
 			)
+		test.effect(
+			`${status} publishes after the run count passed the prepare limit`,
+			() =>
+				Effect.gen(function* () {
+					const fixture = setup(false, undefined, RULES, {
+						v: MARKER_VERSION,
+						runs: RULES.config.limits.max_runs_per_pr + 1,
+						head: EVENT.headSha,
+						base: CONTEXT.baseBranch,
+					})
+					const event = {
+						...EVENT,
+						action: 'synchronize',
+						pr: { ...EVENT.pr, target: CONTEXT.baseBranch },
+					}
+					const outcome = outcomeFile(
+						status === 'reviewed'
+							? { status, report: reviewReport() }
+							: { status, reason: 'no endpoint' }
+					)
+					expect(
+						yield* PublishRunService.use(service =>
+							service.run(outcome, { ...CONTEXT, event })
+						).pipe(Effect.provide(fixture.service))
+					).toMatchObject({
+						status: status === 'reviewed' ? 'published' : 'status-only',
+					})
+					expect(fixture.readPriorSpy).toHaveBeenCalledExactlyOnceWith(
+						CONTEXT.pullNumber
+					)
+					expect(fixture.publishSpy).toHaveBeenCalledTimes(
+						status === 'reviewed' ? 1 : 0
+					)
+					expect(fixture.reportSpy).toHaveBeenCalledTimes(
+						status === 'reviewed' ? 1 : 0
+					)
+					expect(fixture.publishStatusSpy).toHaveBeenCalledTimes(
+						status === 'offline' ? 1 : 0
+					)
+					expect(fixture.reportOfflineSpy).toHaveBeenCalledTimes(
+						status === 'offline' ? 1 : 0
+					)
+				})
+		)
 		test.effect(`${status} with a failed prior read fails without writes`, () =>
 			Effect.gen(function* () {
 				const error = new GitHubApiError({

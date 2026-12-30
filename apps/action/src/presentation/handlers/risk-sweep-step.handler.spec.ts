@@ -98,6 +98,7 @@ function stepSetup(
 	)
 	fixture.api.command.pullRequest = {
 		...fixture.api.command.pullRequest,
+		...PULL,
 		created_at: CREATED_AT,
 	}
 	const rateThreadSpy = vi.fn(rateThread)

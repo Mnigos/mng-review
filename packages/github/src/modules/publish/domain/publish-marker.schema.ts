@@ -57,6 +57,8 @@ export const summaryMarkerSchema = Schema.Struct({
 	 * only on the same one; unset in markers older than this field.
 	 */
 	base: Schema.optionalKey(Schema.String),
+	/** How `head` was reviewed (`toReviewDigest`); an event that would repeat it reviews nothing. */
+	digest: Schema.optionalKey(Schema.String),
 	/** Whether the last run finished; the status sweep reads it, never the status text. */
 	finished: Schema.optionalKey(Schema.Boolean),
 	/**
